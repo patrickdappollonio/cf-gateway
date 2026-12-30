@@ -1,0 +1,53 @@
+name: Delete website preview
+
+on:
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  delete:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ">=22.19.0 <23"
+      - run: npm ci
+      - name: Delete preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}
+          CF_SEND_TELEMETRY: "false"
+          PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
+        run: |
+          redact() { sed -E -e 's/[[:xdigit:]]{32}/[hidden]/g' -e 's/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[hidden]/g'; }
+          status=0
+          output=$(npx cf previews delete "$PREVIEW_NAME" --worker cf-gateway --force 2>&1) || status=$?
+          printf '%s\n' "$output" | redact
+          if grep -qF '[10025]' <<< "$output" &&
+            grep -qE "404 Not Found · HTTP /accounts/[^/]+/workers/workers/cf-gateway/previews/$PREVIEW_NAME$" <<< "$output"; then
+            echo "Preview already deleted."
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Mark preview deployments inactive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -o pipefail
+          gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/deployments" \
+            -f environment=Preview -f ref="$HEAD_REF" --jq '.[].id' |
+            while read -r id; do
+              gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive --silent
+            done

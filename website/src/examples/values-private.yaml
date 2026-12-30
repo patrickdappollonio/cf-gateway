@@ -1,0 +1,7 @@
+cloudflare:
+  accountId: "YOUR_ACCOUNT_ID"
+  existingSecret:
+    name: cloudflare-credentials
+    key: api-token
+  zones:
+    example.com: "YOUR_ZONE_ID"

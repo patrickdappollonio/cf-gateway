@@ -1,0 +1,99 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cf-gateway-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stream
+  namespace: cf-gateway-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stream
+  template:
+    metadata:
+      labels:
+        app: stream
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: echo
+          image: python:3.13-alpine
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command: ["python", "-B", "-c"]
+          args:
+            - |
+              import socketserver
+              class Echo(socketserver.StreamRequestHandler):
+                  timeout = 3
+                  def handle(self):
+                      try:
+                          line = self.rfile.readline(256)
+                          if line.endswith(b"\n"):
+                              self.wfile.write(line)
+                      except OSError:
+                          pass
+              with socketserver.TCPServer(("0.0.0.0", 9000), Echo) as server:
+                  server.serve_forever()
+          ports:
+            - containerPort: 9000
+          readinessProbe:
+            tcpSocket:
+              port: 9000
+            periodSeconds: 2
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stream
+  namespace: cf-gateway-demo
+spec:
+  selector:
+    app: stream
+  ports:
+    - port: 9000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: tcp
+  namespace: cf-gateway-demo
+spec:
+  gatewayClassName: cf-gateway
+  listeners:
+    - name: stream
+      protocol: TCP
+      port: 9000
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: stream
+  namespace: cf-gateway-demo
+  annotations:
+    cf-gateway.dev/hostname: tcp.example.com
+spec:
+  parentRefs:
+    - name: tcp
+      sectionName: stream
+  rules:
+    - backendRefs:
+        - name: stream
+          port: 9000

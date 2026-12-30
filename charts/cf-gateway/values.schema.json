@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["cloudflared"],
+  "properties": {
+    "cloudflared": {
+      "type": "object",
+      "required": ["replicas", "run"],
+      "properties": {
+        "replicas": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "run": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "postQuantum", "edgeIPVersion", "region", "gracePeriod", "retries",
+            "logLevel", "logOutput", "dnsResolverAddrs", "tags"
+          ],
+          "properties": {
+            "postQuantum": { "type": "boolean" },
+            "edgeIPVersion": { "enum": ["auto", "4", "6"] },
+            "region": { "enum": ["", "us"] },
+            "gracePeriod": {
+              "type": "string",
+              "pattern": "^[+]?(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+$",
+              "not": { "pattern": "^[^1-9]*$" }
+            },
+            "retries": { "type": "integer", "minimum": 0, "maximum": 255 },
+            "logLevel": { "enum": ["debug", "info", "warn", "error", "fatal"] },
+            "logOutput": { "enum": ["default", "json"] },
+            "dnsResolverAddrs": {
+              "type": "array",
+              "maxItems": 10,
+              "items": { "type": "string", "pattern": "^([0-9.]+|\\[[a-fA-F0-9:.]+\\]):0*[0-9]{1,5}$" }
+            },
+            "tags": {
+              "type": "object",
+              "patternProperties": {
+                "^[a-zA-Z0-9._-]+$": { "type": "string", "pattern": "^[a-zA-Z0-9._-]+$" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

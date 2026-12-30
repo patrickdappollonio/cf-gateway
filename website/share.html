@@ -1,0 +1,121 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>cf-gateway share artwork</title>
+<style>
+  @font-face {
+    font-family: Instrument;
+    src: url(src/assets/instrument-sans.woff2);
+    font-weight: 400 700;
+  }
+  body {
+    margin: 0;
+    font: 620 40px Instrument;
+    letter-spacing: -.04em;
+    color: #f5f2e9;
+    background: #152822;
+  }
+  main {
+    position: relative;
+    box-sizing: border-box;
+    width: 1200px;
+    height: 630px;
+    padding: 68px 72px;
+    background: radial-gradient(#91ab9733 1.3px, transparent 1.4px) 0 0 / 20px 20px;
+  }
+  #docs:target {
+    background: radial-gradient(#19282020 1.3px, transparent 1.4px) 0 0 / 20px 20px, #f5f2e9;
+    color: #192820;
+  }
+  #docs:not(:target), #docs:target + main { display: none; }
+  header { display: flex; gap: 18px; align-items: center; }
+  img { width: 64px; border-radius: 12px; }
+  h1 { margin: 93px 0 0; word-spacing: 5px; font: 580 84px/1.02 Instrument; letter-spacing: -.045em; }
+  span { color: #f0aa84; }
+  #home h1 { margin-top: 70px; font-size: 66px; line-height: 1.12; }
+  #home p { margin: 26px 0 0; color: #dce7d4; font-size: 43px; letter-spacing: -.03em; word-spacing: 2px; }
+  #docs span { color: #914220; }
+  #docs header span, #docs p { font: 520 30px/38px Instrument; letter-spacing: -.5px; }
+  #docs header span { height: 38px; border-left: 2px solid #914220; padding-left: 18px; }
+  #docs article {
+    position: absolute;
+    top: 150px;
+    height: 360px;
+    width: 680px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 24px;
+    font-kerning: none;
+    font-variant-ligatures: none;
+  }
+  #docs article h1, #docs p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    flex: none;
+    padding: 2px 8px 0;
+    margin: -2px -8px 0;
+  }
+  #docs article h1 { font: 620 62px/78px Instrument; letter-spacing: -2px; word-spacing: normal; }
+  #docs p { color: #384d42; }
+  footer { position: absolute; bottom: 66px; font-size: 31px; letter-spacing: -.02em; }
+  svg { position: absolute; right: 0; top: 0; }
+</style>
+<main id="docs">
+  <header><img src="src/assets/mark.png">cf-gateway</header>
+  <h1>Controller<br><span>documentation</span></h1>
+  <footer>cf-gateway.dev/docs/</footer>
+  <svg width="480" height="630" viewBox="0 0 480 630" fill="none" stroke="#152822" stroke-width="4">
+    <g transform="translate(83 164) skewY(-12)">
+      <rect x="48" y="54" width="266" height="333" rx="15" fill="#dce7d4"/>
+      <rect x="24" y="27" width="266" height="333" rx="15" fill="#f0aa84"/>
+      <rect width="266" height="333" rx="15" fill="#152822"/>
+      <g stroke-linecap="round" stroke-width="12">
+        <path d="M43 54h94 M43 104h53 M43 205h62" stroke="#f0aa84"/>
+        <path d="M72 137h146 M72 169h92 M72 238h104 M72 270h134" stroke="#dce7d4"/>
+      </g>
+      <path d="M184 0v90l21-16 21 16V0Z" fill="#f0aa84"/>
+    </g>
+  </svg>
+</main>
+<main id="home">
+  <header><img src="src/assets/mark.png">cf-gateway</header>
+  <h1>Put your app online.<br>Keep your server <span>private.</span></h1>
+  <p>Kubernetes Gateway API controller</p>
+  <footer>cf-gateway.dev</footer>
+  <svg width="400" height="630" viewBox="0 0 400 630" fill="none" stroke="#dce7d4">
+    <g stroke-width="5">
+      <path d="M49 0v93q0 35 35 35h187q35 0 35 35v467" opacity=".35"/>
+      <path d="M242 0v148q0 35-35 35H112q-35 0-35 35v412" opacity=".35"/>
+      <path d="M145 0v213q0 35 35 35h37q35 0 35 35v108q0 35-35 35h-37q-35 0-35 35v169" stroke="#f0aa84" stroke-width="9"/>
+    </g>
+    <g stroke-width="5" fill="#152822">
+      <circle cx="145" cy="128" r="48"/>
+      <circle cx="145" cy="128" r="26"/>
+      <ellipse cx="145" cy="128" rx="11" ry="26"/>
+      <path d="M119 128h52"/>
+      <rect x="193" y="273" width="118" height="118" rx="24" stroke="#f0aa84"/>
+      <path d="M222 356v-29a30 30 0 0 1 60 0v29m-44 0v-29a14 14 0 0 1 28 0v29" stroke="#f0aa84" stroke-width="7"/>
+      <circle cx="145" cy="517" r="48"/>
+      <path d="M145 488l25 14v29l-25 14-25-14v-29zM120 502l25 14 25-14m-25 14v29"/>
+    </g>
+  </svg>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  if (params.has('title')) {
+    const label = document.createElement('span');
+    label.textContent = params.get('section') ?? 'Documentation';
+    document.querySelector('#docs header').append(label);
+    const article = document.createElement('article');
+    const title = document.createElement('h1');
+    title.textContent = params.get('title');
+    const description = document.createElement('p');
+    description.textContent = params.get('description');
+    article.append(title, description);
+    document.querySelector('#docs h1').replaceWith(article);
+  }
+</script>

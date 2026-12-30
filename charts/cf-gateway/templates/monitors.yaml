@@ -1,0 +1,63 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "cf-gateway.fullname" . | quote }}
+  labels:
+    {{- include "cf-gateway.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "cf-gateway.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      {{- with .Values.serviceMonitor.interval }}
+      interval: {{ . | quote }}
+      {{- end }}
+{{- end }}
+{{- if .Values.connectorServiceMonitor.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cf-gateway.connectorName" . | quote }}
+  labels:
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: connector-metrics
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: cloudflared
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - name: metrics
+      port: {{ .Values.connectorServiceMonitor.port }}
+      targetPort: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "cf-gateway.connectorName" . | quote }}
+  labels:
+    {{- include "cf-gateway.labels" . | nindent 4 }}
+    {{- with .Values.connectorServiceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cloudflared
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: connector-metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      {{- with .Values.connectorServiceMonitor.interval }}
+      interval: {{ . | quote }}
+      {{- end }}
+{{- end }}

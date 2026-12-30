@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cf-gateway.fullname" . | quote }}
+  labels:
+    {{- include "cf-gateway.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "cf-gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cf-gateway.selectorLabels" . | nindent 8 }}
+        {{- with omit (.Values.podLabels | default dict) "app.kubernetes.io/name" "app.kubernetes.io/instance" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "cf-gateway.serviceAccountName" . | quote }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: health
+              containerPort: 8081
+            - name: metrics
+              containerPort: 8080
+          livenessProbe: {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe: {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CF_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (include "cf-gateway.fullname" .) .Values.cloudflare.existingSecret.name | quote }}
+                  key: {{ ternary .Values.cloudflare.existingSecret.key "api-token" (ne .Values.cloudflare.existingSecret.name "") | quote }}
+            - name: CF_ACCOUNT_ID
+              value: {{ .Values.cloudflare.accountId | quote }}
+            - name: CF_ZONES
+              value: {{ .Values.cloudflare.zones | toJson | quote }}
+            - name: GATEWAY_CLASS
+              value: {{ .Values.gatewayClass.name | quote }}
+            - name: CLUSTER_DOMAIN
+              value: {{ .Values.clusterDomain | quote }}
+            - name: CLOUDFLARED_IMAGE
+              value: {{ .Values.cloudflared.image | quote }}
+            - name: CLOUDFLARED_REPLICAS
+              value: {{ .Values.cloudflared.replicas | int64 | quote }}
+            - name: CLOUDFLARED_PROTOCOL
+              value: {{ .Values.cloudflared.protocol | quote }}
+            - name: CLOUDFLARED_RUN
+              {{- $settings := deepCopy .Values.cloudflared.run }}
+              {{- $run := mustToJson (set $settings "retries" (int $settings.retries)) }}
+              {{- if gt (len $run) 122880 }}
+              {{- fail "cloudflared.run JSON exceeds 120 KiB. Reduce the number or size of tags" }}
+              {{- end }}
+              value: {{ $run | quote }}
+            - name: RELEASE_NAME
+              value: {{ .Release.Name | quote }}
+            {{- with .Values.cloudflared.podSpec }}
+            - name: CLOUDFLARED_POD_SPEC
+              value: {{ . | toJson | quote }}
+            {{- end }}

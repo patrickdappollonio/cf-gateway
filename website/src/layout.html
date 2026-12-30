@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{description}}">
+  <meta name="theme-color" content="#f5f2e9">
+  <title>{{title}}</title>
+  {{metadata}}
+  <link rel="icon" href="/assets/mark.png" type="image/png">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script type="module" src="/assets/site.mjs"></script>
+</head>
+<body class="{{class}}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap site-nav">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>cf-gateway</a>
+      <nav aria-label="Main navigation">
+        <a href="/#trace">Route demo</a>
+        <a href="/docs/"{{docs-current}}>Docs</a>
+        <a class="source-link" href="https://github.com/patrickdappollonio/cf-gateway">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  {{content}}
+  <footer class="site-footer">
+    <div class="wrap site-footer-inner">
+      <div>
+        <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>cf-gateway</a>
+        <small>Made by <a href="https://www.patrickdap.com">Patrick D'appollonio</a></small>
+      </div>
+      <nav aria-label="Footer">
+        <a href="/docs/install/">Install</a>
+        <a href="/docs/helm/">Helm settings</a>
+        <a href="/docs/routing/">Routing</a>
+        <a href="/docs/operations/">Operations</a>
+        <a href="https://github.com/patrickdappollonio/cf-gateway">Source</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,48 @@
+{{- if not .Values.cloudflare.accountId }}{{ fail "cloudflare.accountId is required" }}{{ end -}}
+{{- if and .Values.cloudflare.apiToken .Values.cloudflare.existingSecret.name }}{{ fail "set only one of cloudflare.apiToken or cloudflare.existingSecret.name" }}{{ end -}}
+{{- if not (or .Values.cloudflare.apiToken .Values.cloudflare.existingSecret.name) }}{{ fail "cloudflare.apiToken or cloudflare.existingSecret.name is required" }}{{ end -}}
+{{- if and .Values.cloudflare.existingSecret.name (not .Values.cloudflare.existingSecret.key) }}{{ fail "cloudflare.existingSecret.key is required" }}{{ end -}}
+{{- if not (has .Values.cloudflared.protocol (list "auto" "quic" "http2")) }}{{ fail "cloudflared.protocol must be auto, quic, or http2" }}{{ end -}}
+{{- if and (not .Values.serviceAccount.create) (not .Values.serviceAccount.name) }}{{ fail "serviceAccount.name is required when serviceAccount.create is false" }}{{ end -}}
+{{- if eq (include "cf-gateway.serviceAccountName" .) "default" }}{{ fail "the controller cannot use the default ServiceAccount" }}{{ end -}}
+
+{{- $period := .Values.cloudflared.run.gracePeriod -}}
+{{- $oversized := regexMatch "(^|[^0-9.])0*[1-9]([0-9]{12}|[0-9]{6,}([.][0-9]*)?[mhs])" $period -}}
+{{- /* dateModify returns the original time if Go cannot parse the duration. */ -}}
+{{- $start := now -}}
+{{- $end := dateModify $period $start -}}
+{{- if or $oversized (not ($end.After $start)) ($end.After (dateModify "3m" $start)) -}}
+  {{- fail "cloudflared.run.gracePeriod must be a positive Go duration up to 3m" -}}
+{{- end -}}
+
+{{- range .Values.cloudflared.run.dnsResolverAddrs -}}
+  {{- $invalid := "cloudflared.run.dnsResolverAddrs requires IPv4:port or [IPv6]:port with port 1-65535" -}}
+  {{- $port := atoi (last (splitList ":" .)) -}}
+  {{- if or (lt $port 1) (gt $port 65535) }}{{ fail $invalid }}{{ end -}}
+  {{- $ip := regexReplaceAll ":[0-9]+$" . "" | trimAll "[]" -}}
+  {{- $ipv6 := hasPrefix "[" . -}}
+  {{- if or (not $ipv6) (contains "." $ip) -}}
+    {{- $v4 := last (splitList ":" $ip) -}}
+    {{- $octets := splitList "." $v4 -}}
+    {{- if ne (len $octets) 4 }}{{ fail $invalid }}{{ end -}}
+    {{- range $octets -}}
+      {{- if or (not (regexMatch "^(0|[1-9][0-9]{0,2})$" .)) (gt (atoi .) 255) }}{{ fail $invalid }}{{ end -}}
+    {{- end -}}
+    {{- if not $ipv6 }}{{ continue }}{{ end -}}
+    {{- /* An IPv4 suffix occupies two IPv6 groups. */ -}}
+    {{- $ip = printf "%s0:0" (trimSuffix $v4 $ip) -}}
+  {{- end -}}
+
+  {{- $sides := splitList "::" $ip -}}
+  {{- $groups := 0 -}}
+  {{- range $sides -}}
+    {{- if not . }}{{ continue }}{{ end -}}
+    {{- range splitList ":" . -}}
+      {{- if not (regexMatch "^[a-fA-F0-9]{1,4}$" .) }}{{ fail $invalid }}{{ end -}}
+      {{- $groups = add1 $groups -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $full := and (eq (len $sides) 1) (eq $groups 8) -}}
+  {{- $compressed := and (eq (len $sides) 2) (lt $groups 8) -}}
+  {{- if not (or $full $compressed) }}{{ fail $invalid }}{{ end -}}
+{{- end -}}

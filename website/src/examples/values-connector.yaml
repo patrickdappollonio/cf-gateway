@@ -1,0 +1,18 @@
+cloudflared:
+  replicas: 2
+  podSpec:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        matchLabelKeys:
+          - cf-gateway.dev/gateway-uid
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: cloudflared
+    containers:
+      - name: cloudflared
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi

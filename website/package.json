@@ -1,0 +1,13 @@
+{
+  "name": "cf-gateway-website",
+  "private": true,
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node dev.mjs",
+    "test": "node --test",
+    "preview": "node serve.mjs"
+  }
+}

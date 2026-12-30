@@ -1,0 +1,148 @@
+<main id="main">
+  <section class="hero wrap" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <h1 id="hero-title">Put your app online.<br> Keep your server <em>private.</em></h1>
+      <p>Give your Kubernetes app an HTTPS address on your own domain. <code>cf-gateway</code> sets up Cloudflare Tunnel and DNS for you. No public IP or port forwarding required, even behind CGNAT.</p>
+      <div class="actions">
+        <a class="button ts-button" href="/docs/install/"><span>Install the controller</span><span aria-hidden="true">→</span></a>
+        <a class="text-action" href="#trace">Trace an HTTP request <span aria-hidden="true">↓</span></a>
+      </div>
+    </div>
+
+    <figure class="hero-figure">
+      <div class="hero-figure-art" aria-hidden="true">
+        <div class="art-zone">Public internet</div>
+        <div class="art-node"><span class="node-icon icon-globe"></span><span>Cloudflare edge <small>notes.example.com</small></span></div>
+        <div class="art-link">
+          <span class="art-out">Outbound tunnel</span>
+          <span class="art-in">HTTP request</span>
+          <span class="art-boundary">NAT / CGNAT</span>
+        </div>
+        <div class="art-node art-tunnel"><span class="node-icon icon-tunnel"></span>cloudflared</div>
+        <div class="art-forward"></div>
+        <div class="art-node"><span class="node-icon icon-service"></span><span>Notes Service <small>10.96.0.27:8080</small></span></div>
+        <div class="art-zone">Private Kubernetes cluster</div>
+      </div>
+      <figcaption>In <a href="/docs/homelabs/">your homelab</a>, <code>cloudflared</code> connects outbound to Cloudflare. Requests travel back over that tunnel. The app is public by default. <a href="/docs/access/">Require sign-in with Cloudflare Access</a>.</figcaption>
+    </figure>
+  </section>
+
+  <section class="model" aria-labelledby="model-title">
+    <div class="wrap model-grid">
+      <div>
+        <h2 id="model-title">From manifest<br> to hostname.</h2>
+        <p><code>cf-gateway</code> turns Gateway API routes into tunnel rules and DNS records.</p>
+      </div>
+      <dl class="model-steps">
+        <div><dt>Gateway</dt><dd>Selects the controller and gets a dedicated Cloudflare Tunnel.</dd></div>
+        <div><dt>HTTPRoute</dt><dd>Matches a hostname and path, then selects a Service and port.</dd></div>
+        <div><dt><code>cloudflared</code></dt><dd>Connects outbound to Cloudflare and dials the Service’s ClusterIP.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="wrap route-section" id="trace" aria-labelledby="trace-title" data-route-lab>
+    <div class="section-intro">
+      <h2 id="trace-title">Trace a request.</h2>
+      <p>This example sends <code>notes.example.com/notes</code> to the <code>notes</code> Service at the example ClusterIP <code>10.96.0.27</code>. Change the host or path to see where a request stops. The demo runs in your browser.</p>
+    </div>
+    <div class="lab">
+      <div class="lab-code">
+        {{route-snippet}}
+      </div>
+      <div class="lab-controls">
+        <form hidden aria-label="Sample request">
+          <div class="field">
+            <label for="route-host">Hostname</label>
+            <select id="route-host" name="host">
+              <option>notes.example.com</option>
+              <option>other.example.com</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="route-path">Request path</label>
+            <select id="route-path" name="path">
+              <option>/notes</option>
+              <option>/notes/today</option>
+              <option>/notes-old</option>
+              <option>/</option>
+            </select>
+          </div>
+        </form>
+        <ol class="lab-stages" aria-label="Request path">
+          <li data-stage="dns" class="is-reached"><span>DNS record</span><small>Cloudflare</small></li>
+          <li data-stage="tunnel" class="is-reached"><span>Tunnel ingress</span><small><code>cloudflared</code></small></li>
+          <li data-stage="service" class="is-reached" aria-current="step"><span>Service</span><small>Kubernetes</small></li>
+        </ol>
+        <div class="lab-result" role="status" aria-atomic="true">
+          <p data-request>notes.example.com/notes</p>
+          <dl>
+            <div><dt>Match</dt><dd data-rule>PathPrefix /notes</dd></div>
+            <div><dt>Destination</dt><dd data-target>http://10.96.0.27:8080</dd></div>
+          </dl>
+        </div>
+        <a class="text-action" href="/docs/routing/#http-route">See the complete example <span aria-hidden="true">→</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="data-plane" aria-labelledby="plane-title">
+    <div class="wrap split">
+      <div>
+        <h2 id="plane-title">A post-quantum tunnel by default.</h2>
+        <p>Serve HTTPS without opening inbound ports. Inside your cluster, <code>cloudflared</code> opens an encrypted tunnel out to Cloudflare. Requests travel back through it.</p>
+        <p>By default, <code>cf-gateway</code> requires <a href="https://developers.cloudflare.com/tunnel/reference/run-parameters/#post-quantum">post-quantum key agreement</a> on that tunnel. This helps keep traffic recorded today private even if future quantum computers can break classical key agreement.</p>
+        <a class="text-action" href="/docs/#request-flow">Follow the request flow <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="flow-detail">
+        <div><span>Browser to Cloudflare</span><strong>Cloudflare presents your site’s certificate and terminates TLS at the edge.</strong></div>
+        <div><span>Cloudflare to your cluster</span><strong>A separately encrypted tunnel carries requests to <code>cloudflared</code>.</strong></div>
+        <div><span>Inside your cluster</span><strong><code>cloudflared</code> matches the hostname and path, then forwards to the Service’s private ClusterIP over HTTP by default. <a href="/docs/routing/#origin-https">Enable HTTPS</a>.</strong></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="tunnel-owner" aria-labelledby="ownership-title">
+    <div class="wrap split">
+      <div class="ownership-diagram" aria-label="The public Gateway owns one tunnel, which two connector replicas share" role="img">
+        <div class="ownership-gateway">Gateway <code>public</code></div>
+        <div class="ownership-tunnel">Remotely managed tunnel</div>
+        <div class="ownership-replicas"><span><code>cloudflared</code></span><span><code>cloudflared</code></span></div>
+      </div>
+      <div>
+        <h2 id="ownership-title">One tunnel per Gateway.</h2>
+        <p>Routes attached to the same Gateway share a tunnel. The chart defaults to two <code>cloudflared</code> replicas per Gateway and lets you configure connector scheduling and transport.</p>
+        <a class="text-action" href="/docs/operations/#settings">See connector settings <span aria-hidden="true">→</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap docs-entry" aria-labelledby="docs-title">
+    <div class="section-intro">
+      <h2 id="docs-title">Configure and operate.</h2>
+      <p>Start with your cluster and Cloudflare zone, then attach a route and inspect its status.</p>
+    </div>
+    <div class="reference-list">
+      <a href="/docs/install/"><strong>Install with Helm</strong><span>Gateway API CRDs, Cloudflare credentials and the Helm chart.</span><span aria-hidden="true">→</span></a>
+      <a href="/docs/routing/"><strong>Define a route</strong><span>HTTP host and path matching, route attachment, and TCP hostnames.</span><span aria-hidden="true">→</span></a>
+      <a href="/docs/operations/"><strong>Operate the controller</strong><span>Connector settings, health endpoints and troubleshooting.</span><span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+
+  <section class="wrap home-faq" aria-labelledby="faq-title">
+    <h2 id="faq-title">Before you deploy.</h2>
+    <div>
+      <details><summary>Which Cloudflare resources do I need?</summary><p>An existing Cloudflare account and DNS zone, with an API token authorized to manage tunnels and DNS for the resources you configure. <a href="/docs/install/#credentials">Configure credentials</a>.</p></details>
+      <details><summary>Where does HTTPS terminate?</summary><p>Cloudflare terminates your visitor’s HTTPS connection at the edge and can read the request. Your app is public by default. To require sign-in, <a href="/docs/access/">set up Cloudflare Access</a>.</p><p>The Gateway uses an HTTP listener on port 80. To encrypt the last hop from <code>cloudflared</code> to your Service, <a href="/docs/routing/#origin-https">configure HTTPS with certificate verification</a>. For a private CA, <a href="/docs/backend-tls/">try the notes app with cert-manager</a>.</p></details>
+      <details><summary>Which part of the connection has post-quantum protection?</summary><p>Only the tunnel between Cloudflare and <code>cloudflared</code> requires post-quantum key agreement by default. The browser negotiates TLS separately with Cloudflare, and the connector uses HTTP to reach your Service unless you enable HTTPS.</p><p>If the tunnel can’t negotiate post-quantum keys, it won’t connect. <a href="/docs/operations/#post-quantum">Troubleshoot connector startup</a>.</p></details>
+      <details><summary>Can this forward TCP traffic?</summary><p>Yes. Use TCPRoute v1 with an explicit hostname on the route. The client connects using Cloudflare’s TCP access flow. <a href="/docs/routing/#tcp-route">Set up a TCPRoute</a>.</p></details>
+    </div>
+  </section>
+
+  <section class="home-end" aria-labelledby="next-title">
+    <div class="wrap">
+      <h2 id="next-title">Start with one route.</h2>
+      <a class="button" href="/docs/install/">Open the install guide <span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+</main>

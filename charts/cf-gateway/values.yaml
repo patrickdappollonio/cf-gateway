@@ -1,0 +1,81 @@
+replicaCount: 1
+image:
+  repository: ghcr.io/patrickdappollonio/cf-gateway
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+cloudflare:
+  accountId: ""
+  apiToken: ""
+  existingSecret:
+    name: ""
+    key: api-token
+  zones: {}
+gatewayClass:
+  name: cf-gateway
+clusterDomain: cluster.local
+cloudflared:
+  image: cloudflare/cloudflared:2026.12.2
+  replicas: 2
+  protocol: auto
+  run:
+    postQuantum: true
+    edgeIPVersion: "4"
+    region: ""
+    gracePeriod: 30s
+    retries: 5
+    logLevel: info
+    logOutput: default
+    dnsResolverAddrs: []
+    tags: {}
+  podSpec: {}
+serviceAccount:
+  create: true
+  name: ""
+podAnnotations: {}
+podLabels: {}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""
+terminationGracePeriodSeconds: 30
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: health
+  initialDelaySeconds: 10
+  periodSeconds: 10
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: health
+  initialDelaySeconds: 5
+  periodSeconds: 10
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+service:
+  annotations: {}
+  port: 8080
+serviceMonitor:
+  enabled: false
+  labels: {}
+  interval: ""
+connectorServiceMonitor:
+  enabled: false
+  labels: {}
+  interval: ""
+  port: 2000

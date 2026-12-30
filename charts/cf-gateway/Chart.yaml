@@ -1,0 +1,7 @@
+apiVersion: v2
+name: cf-gateway
+description: Cloudflare Tunnel controller for Kubernetes Gateway API
+type: application
+home: https://cf-gateway.dev
+version: 0.1.0
+appVersion: "0.1.0"

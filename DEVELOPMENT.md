@@ -180,8 +180,8 @@ CF_SEND_TELEMETRY=false npx cf deploy website/dist --dry-run
 #### Deployment workflows
 
 - [publish.yaml](.github/workflows/publish.yaml) deploys the latest stable GitHub release to the `Production` environment after it verifies public access to the image and chart. Put `[deploy-skip]` in the tagged commit message to skip automatic website deployment. Manual runs from `main` use the latest stable release.
-- [check.yaml](.github/workflows/check.yaml) tests and builds pull requests. For same-repository pull requests opened by anyone except Dependabot, it also deploys to the GitHub `Preview` environment at `https://pr-N.previews.cf-gateway.dev`, where `N` is the pull request number.
-- [preview-cleanup.yaml](.github/workflows/preview-cleanup.yaml) deletes the preview and marks the deployment inactive when the pull request closes or merges.
+- [check.yaml](.github/workflows/check.yaml) tests and builds pull requests. For same-repository pull requests opened by anyone except Dependabot, it also deploys a Cloudflare preview and posts `https://pr-N.previews.cf-gateway.dev` in a comment, where `N` is the pull request number.
+- [preview-cleanup.yaml](.github/workflows/preview-cleanup.yaml) deletes the Cloudflare preview when the pull request closes or merges.
 
 Pushing to `main` or pushing a tag alone does not publish the website. Website deployments have no schedule or cache purge step.
 

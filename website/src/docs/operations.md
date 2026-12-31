@@ -15,7 +15,9 @@ Where do you look when the notes app stops responding? Start with [the route in 
 - [Rotate the Cloudflare API token](#rotate-the-cloudflare-api-token)
 - [Troubleshooting](#troubleshooting)
 - [Post-quantum connection failures](#post-quantum)
+- [Move a hostname between Gateways](#move-hostname)
 - [Change a Gateway’s class](#change-class)
+- [Tell ExternalDNS to skip a Gateway](#external-dns)
 - [Restore account and DNS access](#dns-cleanup)
 - [Retire a DNS zone](#retire-zone)
 - [Take over a managed DNS record](#dns-handover)
@@ -148,13 +150,15 @@ Revoke the old token only after all checks pass. If any step fails, keep the old
 
 The [notes example](/docs/routing/#http-route) uses a Gateway called `public`. Other namespaces can have a `public` Gateway too, so we’ll use its unique ID to find the right connector Deployment, `cfg-<Gateway UID>`, and its pods.
 
-These commands assume the Helm release and namespace are both named `cf-gateway`. Substitute your application namespace, resource names, release namespace and controller Deployment. Keep the logs private, especially if you’ve enabled [debug logging](/docs/helm/#cloudflared.run.logLevel).
+These commands assume the Helm release and namespace are both named `cf-gateway`. Substitute your application namespace, resource names, release namespace and controller Deployment. Keep the logs private, especially if you’ve enabled [connector debug logging](/docs/helm/#cloudflared.run.logLevel).
 
 {{diagnose}}
 
 Start with `status.parents` on the HTTPRoute. Under the intended Gateway, look for `Accepted=True` and `ResolvedRefs=True`. Even an accepted route can have `PartiallyInvalid=True`. Its message tells you which part the controller rejected.
 
-Next, check the Gateway. `Programmed=True` means the controller synchronized the tunnel configuration and saw at least one available connector. Try your public URL with the expected path. For notes, you should see `Hello from cf-gateway` at `/notes`.
+Next, check the Gateway. `Programmed=True` means the controller synchronized the tunnel configuration and saw at least one available connector. For managed DNS, the controller applies the tunnel configuration first. Before creating or retargeting a CNAME, it waits for the connector Deployment to be ready. All replicas must be up to date and at least one must be available. If the connectors temporarily lose readiness, the controller keeps records that routes still need and continues removing stale records.
+
+Connector readiness alone can’t tell you whether every Cloudflare edge has the new rules, DNS resolves or the backend responds. Try your public URL with the expected path. For notes, you should see `Hello from cf-gateway` at `/notes`.
 
 If the request fails, use the pod names at the start of each log line to see which connector reported the error. For a longer history, run `kubectl -n cf-gateway logs <connector-pod> -c cloudflared`.
 
@@ -167,11 +171,26 @@ Hostname does not resolve
 Public request returns a 500
 : Check the route conditions for unresolved backends, TLS policy failures or unsupported weighted routing. The tunnel can return a 500 for those requests before they reach the application.
 Public request reaches a 404
-: Check the hostname and path against the route. The controller [skips matches](/docs/routing/#rejected-rules) that specify methods, headers or query parameters. Another rule can still serve the request. The tunnel ends with a 404 catch-all, and the application can also return its own 404 after a successful match.
+: Check the hostname and path against the route. The controller [skips matches](/docs/routing/#rejected-rules) that specify methods, headers or query parameters. Another rule can still serve the request. The tunnel ends with a 404 catch-all, and the application can also return its own 404 after a successful match. If the 404 appeared during a cutover, [compare timestamps](#cutover-404).
 Public request returns a 503 after a CA change
 : Check the [connector rollout for the new CA bundle](/docs/backend-tls/#rotation). Removing a root can interrupt the affected routes. Adding a root can also interrupt traffic if the controller can’t confirm the old bundle is still safe.
 Origin cannot be reached
 : For a ClusterIP Service, check connector readiness, Service endpoints, and network policy between the connector and the Service. For ExternalName, check DNS resolution and connectivity to the resolved address from the connector. For HTTPS, [check the certificate name and trust chain](/docs/backend-tls/#verify).
+
+<a id="cutover-404"></a>
+
+### Trace a 404 during a cutover
+
+Record the time, hostname and path of the failed request. Using the connector selector from [Troubleshooting](#troubleshooting), collect logs from all controller and connector pods. Adjust `--since` to cover the cutover.
+
+```sh #cutover-logs Compare controller and connector timestamps
+kubectl -n cf-gateway logs deployment/cf-gateway-cf-gateway --all-pods=true --prefix --timestamps --since=30m --tail=-1
+kubectl -n cf-gateway logs -l "${selector:?}" -c cloudflared --prefix --timestamps --since=30m --tail=-1
+```
+
+Compare the request time with tunnel and DNS changes and when each connector applied the configuration. Check the last transition times for `Accepted` and `ResolvedRefs` on the route and `Programmed` on the Gateway. Check the application logs for the same request to see whether the backend returned the 404.
+
+If you can reproduce the problem, set the controller’s [`logLevel`](/docs/helm/#logLevel) to `debug` before the next attempt to see why it made or skipped changes and how long reconciliation took. Keep logs private and restore the previous level afterward.
 
 <a id="post-quantum"></a>
 
@@ -181,15 +200,19 @@ If a new pod stays unready, look for handshake or certificate errors in the [con
 
 Check the [firewall rules](https://developers.cloudflare.com/tunnel/configuration/#firewall-rules) from the connector pods. They need DNS and outbound port `7844` to Cloudflare over UDP for QUIC or TCP for HTTP/2. Allow both for `auto`. Strict mode also needs HTTPS to `api.cftunnel.com` on TCP port `443` at startup. If you use Access token validation, allow HTTPS to `<team-name>.cloudflareaccess.com` on the same port.
 
-If your network or image still requires a temporary exception, set [`cloudflared.run.postQuantum`](/docs/helm/#cloudflared.run.postQuantum) to `false` and [upgrade with your saved values](/docs/install/#oci-chart). This affects every Gateway in the release. Connectors still prefer post-quantum key agreement but can fall back to classical key agreement. Traffic recorded during fallback loses the extra protection against future quantum attacks.
+If your network or image still requires a temporary exception, set [`cloudflared.run.postQuantum`](/docs/helm/#cloudflared.run.postQuantum) to `false` and [upgrade with your saved values](/docs/install/#oci-chart). Gateways with `cf-gateway.dev/require-post-quantum: "true"` stay in strict mode. Other connectors still prefer post-quantum key agreement but can fall back to classical key agreement. Traffic recorded during fallback loses the extra protection against future quantum attacks.
+
+Before allowing fallback, check which [routes require strict mode](/docs/post-quantum/#route). A route with that requirement loses its attachment to any parent that starts allowing fallback.
+
+<a id="connector-rollout-check"></a>
 
 ### Check the connector rollout
 
 Helm can finish an upgrade while your apps still use the old settings. Its `--wait` covers the controller, which updates each Gateway’s connectors separately. If Cloudflare rejects a tunnel update, the old pods can stay ready and keep serving traffic.
 
-Check the rollout after opting out. Once you fix the connection issue, set `cloudflared.run.postQuantum` back to `true`, upgrade again and repeat the check.
+Check the rollout after changing the Helm value or Gateway annotation. Once you fix the connection issue, set `cloudflared.run.postQuantum` back to `true`, upgrade again and repeat the check.
 
-For each Gateway in the release, substitute its namespace and name below. Wait for `OBSERVED` to match `GEN` and inspect the arguments in the Deployment’s pod template. Look for `--post-quantum` in strict mode and confirm it’s absent after opting out.
+For each Gateway in the release, substitute its namespace and name below. Wait for `OBSERVED` to match `GEN` and inspect the arguments in the Deployment’s pod template. Expect `--post-quantum` when either the Helm value or the Gateway annotation is true. Confirm it’s absent only when both allow fallback.
 
 ```sh #connector-template Find the connector revision
 gateway_uid=$(kubectl -n cf-gateway-demo get gateway public -o jsonpath='{.metadata.uid}')
@@ -209,6 +232,40 @@ kubectl -n cf-gateway get pods -l "${selector:?}" \
 
 Wait for all expected replicas to show `READY=true` with the intended arguments and for all retiring pods to disappear. Check `Programmed=True` on the Gateway. If the revision changes, repeat the check. If the rollout stalls or the template never changes, [inspect Gateway events and controller logs](#troubleshooting) before assuming the new setting is in effect.
 
+<a id="move-hostname"></a>
+
+## Move a hostname between Gateways
+
+**Keep both routes serving while traffic moves.** In a local kind test against Cloudflare, changing only the HTTPRoute’s `parentRefs` caused about two minutes of 404s in each direction. Both Gateways had reported `Programmed=True`. The controller recreated the CNAME within a second of deleting it, and the new connectors applied the expected rules within two seconds. Neither tells you when traffic has moved. Your timing may differ.
+
+If you only need to require post-quantum connections, keep the same Gateway, [set its annotation](/docs/post-quantum/#gateway) and [verify the rollout](#connector-rollout-check).
+
+### Prepare the second route
+
+Suppose you’re moving `notes.example.com` from Gateway A to Gateway B. Start with one HTTPRoute for just that hostname and no other routes or DNS tools managing it. The DNS annotation affects every hostname on a route.
+
+1. Leave `notes` on A. Copy its manifest as `notes-next` with B as its only parent. Keep the same hostname, `/notes` path, Service and protections. For controller-managed DNS, set `cf-gateway.dev/disable-dns-management: "true"` **only on the copy** before applying it.
+2. [Check both routes and Gateways](#troubleshooting). Verify B’s connectors are ready and each pod’s logs show the expected hostname, path and backend.
+
+Cloudflare can still send requests through A during the move. Only overlap if both tunnels meet all current requirements. You can’t rely on stricter settings on B while A still serves requests.
+
+### Switch DNS and watch both tunnels
+
+**For controller-managed DNS**, enable management on B’s route and immediately disable it on A’s. Expect a temporary ownership conflict. The controller deletes and recreates the record, so a DNS gap is possible.
+
+```sh #move-notes-dns Transfer DNS management to notes-next
+kubectl -n cf-gateway-demo annotate httproute notes-next cf-gateway.dev/disable-dns-management- &&
+kubectl -n cf-gateway-demo annotate httproute notes cf-gateway.dev/disable-dns-management=true --overwrite
+```
+
+**If you already manage DNS yourself**, keep DNS management disabled on both routes and edit the existing proxied CNAME in place to target B’s tunnel.
+
+Confirm the CNAME points to B. Open `/notes` repeatedly over Wi-Fi and cellular. A `200` alone can’t tell you which tunnel served it. Use connector logs or application logs that identify the connector to confirm requests reach B.
+
+**Keep A running after the first response from B.** In the staged test, Cloudflare sent some requests back to A after B had already served the same hostname. This happened both when we edited the CNAME in place and when the controller recreated it. Retire `notes` on A only after you see sustained traffic on B and no requests for that hostname on A.
+
+**To roll back**, keep both routes serving and repeat the commands with the route names swapped, or point your manual CNAME back to A. Watch both tunnels again before removing the copy.
+
 <a id="change-class"></a>
 
 ## Change a Gateway’s class
@@ -226,6 +283,24 @@ If the `cf-gateway.dev/tunnel` finalizer is present but `cf-gateway.dev/gateway-
 1. Pause all affected controller replicas. Use a backup or Kubernetes audit history for this Gateway UID to verify the last owning class. Cross-check the original release’s `gatewayClass.name`, [connector namespace](#recover-uninstall) and [Cloudflare account and tunnel](#dns-cleanup). If ownership is uncertain, leave the Gateway unchanged.
 2. Restore only the `cf-gateway.dev/gateway-class` annotation to the verified class name, even if the Gateway is terminating. Keep the finalizer and other cleanup annotations intact.
 3. Resume the original release in its original namespace. For deletion, wait for the Gateway to disappear and verify removal of its connectors, managed CNAMEs and tunnel. For reassignment, wait for the original owner to release the Gateway before resuming the new release. Check the new ownership annotation and status as described above.
+
+<a id="external-dns"></a>
+
+## Tell ExternalDNS to skip a Gateway
+
+If ExternalDNS watches Gateway API routes and you want `cf-gateway` to create the tunnel CNAMEs, add this annotation to the **Gateway** before applying the [notes example](/docs/routing/#http-route).
+
+```yaml
+metadata:
+  annotations:
+    external-dns.kubernetes.io/controller: "cf-gateway"
+```
+
+[ExternalDNS v0.24.0](https://github.com/kubernetes-sigs/external-dns/blob/v0.24.0/source/gateway.go#L182-L220) checks both the Gateway and the route. It skips a resource when the [controller annotation](https://kubernetes-sigs.github.io/external-dns/latest/docs/annotations/annotations/#external-dnskubernetesiocontroller) has any value other than `dns-controller`. We chose `cf-gateway` to name the owner. An arbitrary label like `ignore: "true"` has no effect by default.
+
+Check your ExternalDNS version and `--annotation-prefix` if you use a custom prefix or an older release. Before v0.22.0 the default was `external-dns.alpha.kubernetes.io/`.
+
+Check other Gateways, Services, Ingresses and DNS tools for the same hostname. This annotation only excludes this Gateway. **For a live hostname**, check the records in Cloudflare and the ExternalDNS ownership registry before changing anything. With `--policy=sync`, ExternalDNS can delete records it owns when you exclude them. `cf-gateway` won’t adopt another owner’s CNAME. Plan the handover first or [leave DNS with the current owner](/docs/routing/#annotation-disable-dns-management).
 
 <a id="dns-cleanup"></a>
 

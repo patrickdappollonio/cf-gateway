@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/patrickdappollonio/cf-gateway/internal/gateway"
 )
 
 const (
@@ -125,20 +127,22 @@ func connectorProblem(obj client.Object, reason string) connectorError {
 }
 
 func (r *reconciler) ensureConnector(ctx context.Context, gw *v1.Gateway, token string, rollout caRollout) (bool, error) {
-	m := r.config.connectorMeta(gw)
+	cfg := r.config
+	cfg.run.PostQuantum = gateway.PostQuantumEnabled(gw, cfg.run.PostQuantum)
+	m := cfg.connectorMeta(gw)
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{gatewayUID: string(gw.UID)}}
 	secret := &corev1.Secret{ObjectMeta: *m.DeepCopy(), Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"token": []byte(token)}}
 	pdb := &policyv1.PodDisruptionBudget{ObjectMeta: *m.DeepCopy(), Spec: policyv1.PodDisruptionBudgetSpec{
-		Selector: selector, MinAvailable: new(intstr.FromInt32(min(1, r.config.replicas-1))),
+		Selector: selector, MinAvailable: new(intstr.FromInt32(min(1, cfg.replicas-1))),
 	}}
 	d := &appsv1.Deployment{ObjectMeta: m, Spec: appsv1.DeploymentSpec{
-		Replicas: new(r.config.replicas), Selector: selector, Template: corev1.PodTemplateSpec{
+		Replicas: new(cfg.replicas), Selector: selector, Template: corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(m.Labels),
 				Annotations: map[string]string{gatewayKey: m.Annotations[gatewayKey], "cf-gateway.dev/token-hash": fmt.Sprintf("%x", sha256.Sum256([]byte(token)))}},
-			Spec: r.config.connectorPod(m.Name),
+			Spec: cfg.connectorPod(m.Name),
 		},
 	}}
-	d.Spec.Template.Labels["app.kubernetes.io/instance"] = r.config.release
+	d.Spec.Template.Labels["app.kubernetes.io/instance"] = cfg.release
 	resources := []struct {
 		current, desired client.Object
 		missing          bool
@@ -193,7 +197,17 @@ func (r *reconciler) ensureConnector(ctx context.Context, gw *v1.Gateway, token 
 			return false, err
 		}
 	}
-	return connectorReady(d) && (len(rollout.bundles) == 0 || rollout.complete && len(rollout.deployed) == len(rollout.bundles)), nil
+	caReady := len(rollout.bundles) == 0 || rollout.complete && len(rollout.deployed) == len(rollout.bundles)
+	if !caReady || !connectorReady(rollout.current) {
+		return false, nil
+	}
+	var latest appsv1.Deployment
+	key := client.ObjectKeyFromObject(d)
+	if err := r.reader.Get(ctx, key, &latest); err != nil {
+		return false, r.logResourceError(ctx, "get", &latest, key, err)
+	}
+	return latest.UID == rollout.current.UID && latest.Generation == rollout.current.Generation &&
+		owned(&latest, d) && latest.DeletionTimestamp.IsZero() && connectorReady(&latest), nil
 }
 
 func connectorReady(d *appsv1.Deployment) bool {
@@ -228,8 +242,6 @@ func (r *reconciler) updateConnector(ctx context.Context, current, desired clien
 		existing.Spec = next.Spec
 	case *appsv1.Deployment:
 		existing := current.(*appsv1.Deployment)
-		next.Status = existing.Status
-		next.Generation = existing.Generation
 		if equality.Semantic.DeepEqual(existing.Spec, next.Spec) {
 			return false, nil
 		}
@@ -287,4 +299,44 @@ func (r *reconciler) stopConnector(ctx context.Context, gw *v1.Gateway) (bool, e
 		return false, err
 	}
 	return r.collectCAs(ctx, revisions, nil)
+}
+
+func hasStrictRoute(s gateway.Snapshot) bool {
+	for i := range s.HTTPRoutes {
+		if s.HTTPRoutes[i].Annotations[gateway.RequirePostQuantumAnnotation] == "true" {
+			return true
+		}
+	}
+	for i := range s.TCPRoutes {
+		if s.TCPRoutes[i].Annotations[gateway.RequirePostQuantumAnnotation] == "true" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *reconciler) postQuantumPending(ctx context.Context, gw *v1.Gateway, current *appsv1.Deployment) (bool, error) {
+	strict := func(spec *corev1.PodSpec) bool {
+		return slices.ContainsFunc(spec.Containers, func(c corev1.Container) bool {
+			return c.Name == "cloudflared" && slices.Contains(c.Args, "--post-quantum")
+		})
+	}
+	if current != nil && !strict(&current.Spec.Template.Spec) {
+		return true, nil
+	}
+	pods, sets, err := r.connectorWorkloads(ctx, r.config.connectorMeta(gw))
+	if err != nil {
+		return true, err
+	}
+	for i := range sets {
+		if !strict(&sets[i].Spec.Template.Spec) {
+			return true, nil
+		}
+	}
+	for i := range pods {
+		if !strict(&pods[i].Spec) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

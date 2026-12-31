@@ -7,6 +7,7 @@ import { build } from '../build.mjs';
 
 const annotations = [
   'hostname',
+  'require-post-quantum',
   'access',
   'backend-protocol',
   'http-host-header',

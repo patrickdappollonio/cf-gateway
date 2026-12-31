@@ -112,6 +112,9 @@ const digest = (contents) => createHash('sha256').update(contents).digest('hex')
 
 export async function build(out = resolve(website, 'dist'), base = process.env.SITE_ORIGIN ?? production) {
   const origin = siteOrigin(base);
+  const analytics = process.env.SITE_ANALYTICS === 'true'
+    ? '\n  <script defer src="https://m.blogmetrics.fyi/script.js" data-website-id="d42288e6-71c2-4c57-ac7f-0dc679db5500"></script>'
+    : '';
   const chartVersion = process.env.CF_GATEWAY_VERSION;
   if (chartVersion !== undefined && (chartVersion.length > 128 || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(chartVersion))) {
     throw new Error('CF_GATEWAY_VERSION must be a stable X.Y.Z version of at most 128 characters');
@@ -202,7 +205,7 @@ export async function build(out = resolve(website, 'dist'), base = process.env.S
       });
     }
     const html = fill(layout, {
-      ...text, content, metadata,
+      ...text, content, metadata, analytics,
       class: doc ? 'docs-page' : 'home-page',
       'docs-current': doc ? ' aria-current="true"' : '',
     });

@@ -77,7 +77,7 @@ func (f *tunnels) PublishIngress(_ context.Context, uid, id string, rules []clou
 	if f.syncErr != nil {
 		return nil, f.syncErr
 	}
-	return func(_ context.Context, history []string) ([]string, error) {
+	return func(_ context.Context, history []string, _ bool) ([]string, error) {
 		_, required := f.DNSZones(rules)
 		retired := slices.DeleteFunc(slices.Clone(history), func(id string) bool { return slices.Contains(required, id) })
 		return retired, nil
@@ -829,4 +829,169 @@ func TestConnectorCleanup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGatewayPostQuantum(t *testing.T) {
+	t.Parallel()
+	const key = "cf-gateway.dev/require-post-quantum"
+	j := newGatewayJourney(t)
+	j.r.config.run.PostQuantum = false
+	public := &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "apps"}}
+	j.get(public)
+	other := &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "apps", UID: "5678"}, Spec: public.Spec}
+	j.requireNoError(j.r.Create(t.Context(), other))
+	j.createService("apps", "shop", "10.42.0.10")
+	route := j.createHTTPRoute("shop", "/", "shop", "apps")
+	route.Spec.ParentRefs = append(route.Spec.ParentRefs, v1.ParentReference{Name: "other"})
+	route.Annotations = map[string]string{key: "true"}
+	j.requireNoError(j.r.Update(t.Context(), route))
+
+	check := func(gw *v1.Gateway, strict bool) {
+		t.Helper()
+		k := client.ObjectKeyFromObject(gw)
+		j.provider.uid = string(gw.UID)
+		j.reconcile([]ctrl.Request{{NamespacedName: k}}, k)
+		j.get(gw)
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "connectors", Name: "cfg-" + string(gw.UID)}}
+		j.get(d)
+		args := d.Spec.Template.Spec.Containers[0].Args
+		if slices.Contains(args, "--post-quantum") != strict {
+			t.Errorf("%s: want strict=%t, args=%q", k, strict, args)
+		}
+	}
+	checkGuard := func(reason string) {
+		t.Helper()
+		j.get(route)
+		seen := map[v1.ObjectName]bool{}
+		for _, p := range route.Status.Parents {
+			seen[p.ParentRef.Name] = true
+			switch p.ParentRef.Name {
+			case "public":
+				status := metav1.ConditionFalse
+				if reason == "Accepted" {
+					status = metav1.ConditionTrue
+				}
+				checkJourneyCondition(t, p.Conditions, "Accepted", status, reason, route.Generation)
+			case "other":
+				checkJourneyCondition(t, p.Conditions, "Accepted", metav1.ConditionFalse, "UnsupportedValue", route.Generation)
+			}
+		}
+		if !seen["public"] || other.Annotations[tunnelHistory] != "" && !seen["other"] {
+			t.Fatalf("missing route parents: %v", seen)
+		}
+	}
+	set := func(value string, strict bool) {
+		t.Helper()
+		public.Annotations[key] = value
+		j.requireNoError(j.r.Update(t.Context(), public))
+		check(public, strict)
+		if value == "true" || value == "false" {
+			checkJourneyCondition(t, public.Status.Conditions, "Accepted", metav1.ConditionTrue, "Accepted", public.Generation)
+		}
+	}
+	check(public, false)
+	checkGuard("UnsupportedValue")
+	old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "connectors", Name: "old", Labels: map[string]string{gatewayUID: string(public.UID)}}, Spec: j.r.config.connectorPod("old")}
+	j.requireNoError(j.r.Create(t.Context(), old))
+	set("true", true)
+	check(public, true)
+	checkGuard("Pending")
+	if !j.checkIngress("/", "http_status:404").DisableDNS {
+		t.Fatal("pending route requested DNS")
+	}
+	j.requireNoError(j.r.Delete(t.Context(), old))
+	check(public, true)
+	j.checkIngress("/", "http://10.42.0.10:8080")
+	check(other, false)
+	checkGuard("Accepted")
+	for _, invalid := range []string{"private-value", ""} {
+		set(invalid, true)
+		accepted := meta.FindStatusCondition(public.Status.Conditions, "Accepted")
+		if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.Reason != "InvalidParameters" ||
+			!strings.Contains(accepted.Message, key) || strings.Contains(accepted.Message, "private-value") {
+			t.Fatalf("invalid annotation: %+v", accepted)
+		}
+	}
+	set("false", false)
+	set("true", true)
+	delete(public.Annotations, key)
+	j.requireNoError(j.r.Update(t.Context(), public))
+	check(public, false)
+	checkGuard("UnsupportedValue")
+	j.r.config.run.PostQuantum = true
+	set("false", true)
+	check(public, true)
+	checkGuard("Accepted")
+	set("true", true)
+
+	j.createHTTPRoute("other", "/other", "shop", "apps")
+	j.r.config.image = "cloudflared:next"
+	failed := errors.New("pod list failed")
+	j.r.reader = interceptor.NewClient(j.r.Client.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				return failed
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	if _, err := j.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: j.gatewayKey}); !errors.Is(err, failed) {
+		t.Fatalf("connector observation error = %v", err)
+	}
+	checkGuard("Pending")
+	j.checkIngress("/", "http_status:404")
+	j.checkIngress("/other", "http://10.42.0.10:8080")
+	deployment := &appsv1.Deployment{ObjectMeta: j.r.config.connectorMeta(public)}
+	j.get(deployment)
+	if deployment.Spec.Template.Spec.Containers[0].Image != j.r.config.image {
+		t.Fatal("pending route blocked connector update")
+	}
+}
+
+func TestStrictTCPRouteWaitsForOldReplicaSet(t *testing.T) {
+	t.Parallel()
+	j := newGatewayJourney(t)
+	ctx := t.Context()
+	gw := &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "apps"}}
+	j.get(gw)
+	gw.Spec.Listeners = []v1.Listener{{Name: "tcp", Protocol: v1.TCPProtocolType, Port: 8080}}
+	j.requireNoError(j.r.Update(ctx, gw))
+	j.createService("apps", "db", "10.42.0.10")
+	route := &v1.TCPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "db", Generation: 1, Annotations: map[string]string{
+			"cf-gateway.dev/hostname":             journeyHost,
+			"cf-gateway.dev/require-post-quantum": "true",
+		}},
+		Spec: v1.TCPRouteSpec{
+			CommonRouteSpec: v1.CommonRouteSpec{ParentRefs: []v1.ParentReference{{Name: "public"}}},
+			Rules: []v1.TCPRouteRule{{BackendRefs: []v1.BackendRef{{
+				BackendObjectReference: v1.BackendObjectReference{Name: "db", Port: new(v1.PortNumber(8080))},
+			}}}},
+		},
+	}
+	j.requireNoError(j.r.Create(ctx, route))
+
+	previous := j.r.config
+	previous.run.PostQuantum = false
+	old := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "connectors", Name: "old", Labels: map[string]string{gatewayUID: string(gw.UID)}},
+		Spec:       appsv1.ReplicaSetSpec{Replicas: new(int32(1)), Template: corev1.PodTemplateSpec{Spec: previous.connectorPod("old")}},
+	}
+	j.requireNoError(j.r.Create(ctx, old))
+	check := func(attached int32) {
+		t.Helper()
+		j.reconcile([]ctrl.Request{{NamespacedName: j.gatewayKey}}, j.gatewayKey)
+		j.get(gw)
+		if len(gw.Status.Listeners) != 1 || gw.Status.Listeners[0].AttachedRoutes != attached {
+			t.Fatalf("want %d attached TCP routes, got listeners %+v", attached, gw.Status.Listeners)
+		}
+	}
+	check(0)
+	if slices.ContainsFunc(j.provider.rules, func(rule cloudflare.Rule) bool { return rule.Hostname == journeyHost }) {
+		t.Fatal("published TCP route while the old ReplicaSet could still start connectors")
+	}
+	old.Spec.Replicas = new(int32(0))
+	j.requireNoError(j.r.Update(ctx, old))
+	check(1)
+	j.checkIngress("", "tcp://10.42.0.10:8080")
 }

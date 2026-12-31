@@ -56,6 +56,7 @@ test("default controller configuration", () => {
   assert.equal(container.image, `${repository}:0.1.0`);
   assert.equal(env.CF_API_TOKEN.valueFrom.secretKeyRef.name, one(objects, "Secret").metadata.name);
   assert.equal(env.CF_ACCOUNT_ID.value, "account");
+  assert.equal(env.LOG_LEVEL.value, "info");
   assert.deepEqual(JSON.parse(env.CF_ZONES.value), {});
   assert.equal(container.livenessProbe.httpGet.path, "/healthz");
   assert.equal(container.readinessProbe.httpGet.path, "/readyz");
@@ -369,4 +370,12 @@ test("connector run settings allow 120 KiB and reject one byte more without echo
   execFileSync("helm", ["template", "test", chart, ...stdinArgs], { input: input(tag) });
   const stderr = reject(stdinArgs, ["cloudflared.run", "120 KiB"], input(tag + "a"));
   assert.ok(!stderr.includes(tag + "a"));
+});
+
+test("operator verbosity is independent of connector verbosity", () => {
+  assert.equal(environment(render(["--set", "logLevel=null"])).LOG_LEVEL.value, "info");
+  const env = environment(render(["--set", "logLevel=debug,cloudflared.run.logLevel=warn"]));
+  assert.equal(env.LOG_LEVEL.value, "debug");
+  assert.equal(JSON.parse(env.CLOUDFLARED_RUN.value).logLevel, "warn");
+  reject([...credentials, "--set", "logLevel=fatal"], ["logLevel"]);
 });

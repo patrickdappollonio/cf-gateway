@@ -154,6 +154,8 @@ kubectl wait --for=condition=Accepted gatewayclass/cf-gateway --timeout=60s
 
 When you see `condition met`, you’re ready to create your first Gateway. That’s when the controller will first use the token to create a tunnel and start the `cloudflared` connectors.
 
+If you run ExternalDNS and want `cf-gateway` to manage DNS, [tell ExternalDNS to skip the Gateway](/docs/operations/#external-dns) before you create it.
+
 The [HTTPRoute example](/docs/routing/#http-route) includes a Gateway and a tiny notes app you can try. **The example is public by default.** If you’d like to require sign-in, [configure Cloudflare Access](/docs/access/) before applying the HTTPRoute.
 
 If the greeting doesn’t appear, [check the Gateway and route status](/docs/operations/#troubleshooting). To adjust the number of connectors or add monitoring, see the [Helm settings reference](/docs/helm/).

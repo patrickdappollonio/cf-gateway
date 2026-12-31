@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/cloudflare/cloudflare-go/v7/option"
+	"github.com/go-logr/logr"
 )
 
 const (
@@ -122,7 +124,7 @@ func syncAllZones(ctx context.Context, client *Client, rules []Rule) error {
 		return err
 	}
 	configured, _ := client.DNSZones(rules)
-	_, err = plan(ctx, configured)
+	_, err = plan(ctx, configured, true)
 	return err
 }
 
@@ -151,6 +153,9 @@ func TestSyncConvergesDNSAndOrderedIngress(t *testing.T) {
 		{method: "GET", path: tunnelPath, reply: result(tunnelResult)},
 		{method: "GET", path: configPath, reply: result(`{"config":` + driftedConfig + `}`)},
 		{method: "PUT", path: configPath, body: `{"config":` + config + `}`, reply: result(`{}`)},
+		{method: "GET", path: childRecords, query: map[string]string{"comment.exact": marker}, reply: page(1, 1, "["+drift+"]")},
+		{method: "GET", path: tunnelPath, reply: result(tunnelResult)},
+		{method: "GET", path: configPath, reply: result(`{"config":` + config + `}`)},
 		{method: "GET", path: childRecords, query: map[string]string{"comment.exact": marker, "type": "CNAME"}, reply: page(1, 1, "["+drift+"]")},
 		{method: "GET", path: childRecords, query: map[string]string{"name.exact": host}, reply: page(1, 1, "["+drift+"]")},
 		{method: "GET", path: childRecords + "/managed", reply: result(drift)},
@@ -173,11 +178,32 @@ func TestSyncConvergesDNSAndOrderedIngress(t *testing.T) {
 		}},
 		{Hostname: host, Service: "http_status:500"},
 	}
-	if err := syncAllZones(context.Background(), client, rules); err != nil {
+	var logs strings.Builder
+	ctx := logr.NewContextWithSlogLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	plan, err := client.PublishIngress(ctx, "gateway", "tunnel", rules)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syncAllZones(context.Background(), client, rules); err != nil {
+	if retired, err := plan(ctx, []string{"child"}, false); len(retired) != 0 || err != nil {
+		t.Fatalf("pending connector: retired %v, error %v", retired, err)
+	}
+	if err := syncAllZones(ctx, client, rules); err != nil {
 		t.Fatal(err)
+	}
+	for _, want := range []string{"Published tunnel configuration", "Updated DNS record", "Deleted DNS record", host, "old.example.com"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("missing %q in %s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), audience) || strings.Contains(logs.String(), "/v1") {
+		t.Fatal("logged ingress payload")
+	}
+	logs.Reset()
+	if err := syncAllZones(ctx, client, rules); err != nil {
+		t.Fatal(err)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("steady state logged %s", logs.String())
 	}
 }
 
@@ -235,10 +261,26 @@ func TestDeleteSkipsRecordWithChangedOwnershipAndToleratesMissingTunnel(t *testi
 
 func TestEnsureDoesNotExposeCloudflareErrorBody(t *testing.T) {
 	client := apiTestClient(t, nil, []exchange{
+		{method: "GET", path: accountTunnels, status: 500, reply: failedResponse},
 		{method: "GET", path: accountTunnels, reply: page(1, 1, "["+tunnelResult+"]")},
 		{method: "GET", path: tunnelPath + "/token", status: 403, reply: `{"success":false,"errors":[{"code":1000,"message":"echoed api-secret, connector-secret"}]}`},
-	})
-	id, token, err := client.Ensure(context.Background(), "gateway", "")
+	}, option.WithMaxRetries(1))
+	var logs strings.Builder
+	ctx := logr.NewContextWithSlogLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	id, token, err := client.Ensure(ctx, "gateway", "")
+	for _, bad := range []string{"secret", "/token", "/accounts", "Bearer", "Authorization", "http://"} {
+		if strings.Contains(logs.String(), bad) {
+			t.Fatalf("unsafe log contains %q", bad)
+		}
+	}
+	if strings.Count(logs.String(), `"operation":"list tunnels"`) != 2 || strings.Count(logs.String(), `"operation":"get connector token"`) != 1 {
+		t.Errorf("missing attempt operation labels in %s", logs.String())
+	}
+	for _, want := range []string{"403", `"retryCount":1`, "duration", `"level":"DEBUG","msg":"Reused tunnel"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("missing %q in %s", want, logs.String())
+		}
+	}
 	if id != "tunnel" || token != "" {
 		t.Errorf("token failure returned id %q, token present %t", id, token != "")
 	}
@@ -416,7 +458,7 @@ func TestStableDNSUsesOneInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"parent"}); err != nil {
+	if _, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"parent"}, true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -449,10 +491,10 @@ func TestDNSInventoryAcrossZones(t *testing.T) {
 	script = append(script, exchange{method: "GET", path: denied.path, reply: page(1, 1, "[]")})
 	client := apiTestClient(t, zones, append(script, healthy...))
 	desired := client.desiredDNS(rules)
-	if retired, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, history); len(retired) != 0 || !strings.Contains(SafeMessage(err), "403") {
+	if retired, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, history, true); len(retired) != 0 || !strings.Contains(SafeMessage(err), "403") {
 		t.Fatalf("denied zone: retired %v, error %v", retired, err)
 	}
-	if retired, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, history); !reflect.DeepEqual(retired, []string{"denied"}) || err != nil {
+	if retired, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, history, true); !reflect.DeepEqual(retired, []string{"denied"}) || err != nil {
 		t.Fatalf("restored zone: retired %v, error %v", retired, err)
 	}
 }
@@ -603,9 +645,20 @@ func TestEnsureCreatedTunnel(t *testing.T) {
 		{method: "GET", path: accountTunnels, reply: page(1, 0, "[]")},
 		{method: "POST", path: accountTunnels, reply: result(tunnelResult)},
 		{method: "GET", path: tunnelPath + "/token", reply: result(`"token"`)},
+		{method: "GET", path: tunnelPath, reply: result(tunnelResult)},
+		{method: "GET", path: tunnelPath + "/token", reply: result(`"token"`)},
 	})
-	if id, token, err := client.Ensure(t.Context(), "gateway", ""); err != nil || id != "tunnel" || token != "token" {
+	var logs strings.Builder
+	ctx := logr.NewContextWithSlogLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	if id, token, err := client.Ensure(ctx, "gateway", ""); err != nil || id != "tunnel" || token != "token" {
 		t.Fatalf("unexpected tunnel creation result %v", err)
+	}
+	if !strings.Contains(logs.String(), "Created tunnel") {
+		t.Errorf("missing creation log: %s", logs.String())
+	}
+	logs.Reset()
+	if _, _, err := client.Ensure(ctx, "gateway", "tunnel"); err != nil || logs.Len() != 0 {
+		t.Errorf("unchanged tunnel: err=%v, logs=%s", err, logs.String())
 	}
 }
 
@@ -647,7 +700,7 @@ func TestManualDNSLeavesUnrelatedZoneUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plan(t.Context(), history); err != nil {
+	if _, err := plan(t.Context(), history, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Delete(t.Context(), "gateway", "", history); err != nil {
@@ -745,15 +798,15 @@ func TestDNSRenameAcrossZones(t *testing.T) {
 		{method: "GET", path: newZone, query: map[string]string{"comment.exact": marker}, reply: page(1, 1, "["+sibling+","+current+"]")},
 	})
 	desired := client.desiredDNS([]Rule{{Hostname: host}, {Hostname: "news.example.net"}})
-	retired, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"new", "old"})
+	retired, err := client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"new", "old"}, true)
 	if !reflect.DeepEqual(retired, []string{"old"}) || !strings.Contains(SafeMessage(err), "owned outside") {
 		t.Fatalf("rename with existing owner: retired %v, error %v", retired, err)
 	}
-	retired, err = client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"new"})
+	retired, err = client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"new"}, true)
 	if len(retired) != 0 || !strings.Contains(SafeMessage(err), "HTTP 500") {
 		t.Fatalf("failed create: retired %v, error %v", retired, err)
 	}
-	if retired, err = client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"new"}); len(retired) != 0 || err != nil {
+	if retired, err = client.syncDNS(t.Context(), "gateway", "tunnel", desired, []string{"new"}, true); len(retired) != 0 || err != nil {
 		t.Fatalf("retry: retired %v, error %v", retired, err)
 	}
 }

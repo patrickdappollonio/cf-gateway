@@ -328,6 +328,7 @@ Origin TLS
 - [`http2-origin`](#annotation-http2-origin)
 
 Connection settings
+- [`require-post-quantum`](#annotation-require-post-quantum)
 - [`connect-timeout`](#annotation-connect-timeout)
 - [`tcp-keepalive`](#annotation-tcp-keepalive)
 - [`keepalive-timeout`](#annotation-keepalive-timeout)
@@ -354,13 +355,22 @@ metadata:
 
 HTTPRoute or TCPRoute
 
-Set to `true` to manage DNS for the hostname yourself. Point a proxied CNAME at `<tunnel ID>.cfargotunnel.com`. The route still configures tunnel ingress. The default is `false`, which lets the controller manage DNS. An existing controller-owned record is removed when no other rule on the tunnel still needs it.
+By default, `cf-gateway` manages DNS for you. Set this annotation to `"true"` to manage DNS yourself. The route still tells the tunnel where to send requests. You’ll need a proxied CNAME pointing to `<tunnel ID>.cfargotunnel.com` for each hostname on the route.
+
+> [!WARNING]
+> **Turning off DNS management can delete a live DNS record**
+>
+> If no other rule on this tunnel needs the managed CNAME, `cf-gateway` deletes it. Visitors may lose access to your app even while the tunnel stays connected.
+>
+> To keep the existing record, [follow the DNS handover steps](/docs/operations/#dns-handover) **before applying this annotation**.
 
 ```yaml
 metadata:
   annotations:
     cf-gateway.dev/disable-dns-management: "true"
 ```
+
+Want `cf-gateway` to keep managing DNS? Leave this annotation off and [tell ExternalDNS to skip the Gateway](/docs/operations/#external-dns).
 
 <a id="annotation-access"></a>
 
@@ -502,6 +512,20 @@ Set to `true` to let `cloudflared` negotiate HTTP/2 with an HTTPS origin. The or
 metadata:
   annotations:
     cf-gateway.dev/http2-origin: "true"
+```
+
+<a id="annotation-require-post-quantum"></a>
+
+### `require-post-quantum`
+
+HTTPRoute or TCPRoute
+
+Set to `"true"` to attach only to Gateways configured for [strict post-quantum tunnels](/docs/post-quantum/#gateway). A parent that allows fallback gets `Accepted=False` for this route. The route cannot change the tunnel settings. Omit the annotation or use `"false"` to accept either mode. Other values are rejected.
+
+```yaml
+metadata:
+  annotations:
+    cf-gateway.dev/require-post-quantum: "true"
 ```
 
 <a id="annotation-connect-timeout"></a>

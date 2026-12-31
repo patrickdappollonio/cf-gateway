@@ -687,3 +687,60 @@ func matchRule(t *testing.T, rules []Rule, hostname, path string) Rule {
 	}
 	return Rule{Service: "http_status:404"}
 }
+
+func TestRoutePostQuantum(t *testing.T) {
+	t.Parallel()
+	const key = "cf-gateway.dev/require-post-quantum"
+	s := fixture(httpListener("web", ""), gatewayv1.Listener{Name: "tcp", Port: 5432, Protocol: gatewayv1.TCPProtocolType})
+	s.Services = []corev1.Service{service("infra", "web", 8080), service("infra", "db", 5432)}
+	web := httpRoute("web", "web.example.com", "/", gatewayv1.PathMatchPathPrefix, "web", "web")
+	db := tcpRoute("db", "db.example.com")
+	sibling := httpRoute("other", "other.example.com", "/", gatewayv1.PathMatchPathPrefix, "web", "web")
+	s.HTTPRoutes = []gatewayv1.HTTPRoute{web, sibling}
+	s.TCPRoutes = []gatewayv1.TCPRoute{db}
+	for _, tc := range []struct {
+		value, parent string
+		accept        bool
+	}{
+		{"true", "false", false},
+		{"true", "true", true},
+		{"false", "false", true},
+		{"false", "true", true},
+		{"private-value", "true", false},
+		{"", "true", false},
+	} {
+		t.Run(tc.value+"/"+tc.parent, func(t *testing.T) {
+			s.HTTPRoutes[0].Annotations = map[string]string{key: tc.value}
+			s.TCPRoutes[0].Annotations[key] = tc.value
+			s.Gateway.Annotations = map[string]string{key: tc.parent}
+			got := Compile(s)
+			checkCondition(t, got.HTTPRoutes[objectKey(&sibling)][0].Conditions, "Accepted", metav1.ConditionTrue, "Accepted", sibling.Generation)
+			for _, r := range []struct {
+				status        gatewayv1.RouteParentStatus
+				generation    int64
+				host, service string
+			}{
+				{got.HTTPRoutes[objectKey(&web)][0], web.Generation, "web.example.com", "http://10.96.0.27:8080"},
+				{got.TCPRoutes[objectKey(&db)][0], db.Generation, "db.example.com", "tcp://10.96.0.27:5432"},
+			} {
+				if tc.accept {
+					checkCondition(t, r.status.Conditions, "Accepted", metav1.ConditionTrue, "Accepted", r.generation)
+					if rule := matchRule(t, got.Rules, r.host, "/"); rule.Service != r.service || rule.DisableDNS {
+						t.Errorf("unexpected ingress for %s: %+v", r.host, rule)
+					}
+					continue
+				}
+				checkCondition(t, r.status.Conditions, "Accepted", metav1.ConditionFalse, "UnsupportedValue", r.generation)
+				msg := meta.FindStatusCondition(r.status.Conditions, "Accepted").Message
+				if !strings.Contains(msg, key) || strings.Contains(msg, "private-value") {
+					t.Errorf("unexpected rejection: %s", msg)
+				}
+				for _, rule := range got.Rules {
+					if rule.Hostname == r.host {
+						t.Errorf("rejected route published %+v", rule)
+					}
+				}
+			}
+		})
+	}
+}

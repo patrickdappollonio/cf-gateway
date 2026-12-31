@@ -50,7 +50,18 @@ type reconciler struct {
 }
 
 // Reconcile handles a Gateway or a cluster-scoped GatewayClass request.
-func (r *reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
+	log := ctrl.LoggerFrom(ctx)
+	if req.Namespace != "" {
+		log = log.WithValues("gateway", req.String())
+		ctx = ctrl.LoggerInto(ctx, log)
+	}
+	if log.V(4).Enabled() {
+		start := time.Now()
+		defer func() {
+			log.V(4).Info("Reconcile finished", "duration", time.Since(start).String(), "failed", reconcileErr != nil, "requeueAfter", result.RequeueAfter.String())
+		}()
+	}
 	var class v1.GatewayClass
 	err := r.reader.Get(ctx, client.ObjectKey{Name: r.config.class}, &class)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -105,8 +116,15 @@ func (r *reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, resourceError("read Gateway resources", err)
 	}
-	compiled := r.prepareCAs(ctx, &snapshot)
 	rollout, mountErr := r.caState(ctx, &gw)
+	var guardErr error
+	if gateway.PostQuantumEnabled(&gw, snapshot.DefaultPostQuantum) && hasStrictRoute(snapshot) {
+		snapshot.PostQuantumPending = true
+		if mountErr == nil {
+			snapshot.PostQuantumPending, guardErr = r.postQuantumPending(ctx, &gw, rollout.current)
+		}
+	}
+	compiled := r.prepareCAs(ctx, &snapshot)
 	if snapshot.CAStore != nil {
 		snapshot.PreferredCABundles = rollout.preferred()
 		compiled = gateway.Compile(snapshot)
@@ -120,14 +138,21 @@ func (r *reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.checkGateway(ctx, &gw); err != nil {
 		return ctrl.Result{}, errors.Join(claimErr, err)
 	}
+	log.V(4).Info("Compiled Gateway", "rules", len(compiled.Rules), "httpRoutes", len(snapshot.HTTPRoutes), "tcpRoutes", len(snapshot.TCPRoutes))
 	state, syncErr := r.program(ctx, &gw, compiled, rollout, mountErr)
 	if syncErr != nil {
 		state.message = syncErr.Error()
 		r.events.Eventf(&gw, nil, corev1.EventTypeWarning, "ProgrammingFailed", "Sync", "%s", state.message)
 	}
+	if state.id != "" {
+		ctx = ctrl.LoggerInto(ctx, log.WithValues("tunnelID", state.id))
+	}
 	statusErr := r.gatewayStatus(ctx, &gw, compiled, state)
 	routeErr := r.routeStatuses(ctx, snapshot, compiled)
-	if err := errors.Join(syncErr, snapshot.CAStore.Err(), claimErr, resourceError("update Gateway status", statusErr), resourceError("update route and policy status", routeErr)); err != nil {
+	if err := errors.Join(
+		syncErr, snapshot.CAStore.Err(), claimErr, resourceError("observe post-quantum connectors", guardErr),
+		resourceError("update Gateway status", statusErr), resourceError("update route and policy status", routeErr),
+	); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: resync}, nil
@@ -185,7 +210,8 @@ func (r *reconciler) snapshot(ctx context.Context, gw *v1.Gateway) (gateway.Snap
 	return gateway.Snapshot{
 		BackendTLSPolicies: policies.Items,
 		Gateway:            gw, ClusterDomain: r.config.domain,
-		HTTPRoutes: http, TCPRoutes: tcp,
+		DefaultPostQuantum: r.config.run.PostQuantum,
+		HTTPRoutes:         http, TCPRoutes: tcp,
 		Services: services.Items, Namespaces: namespaces.Items, ReferenceGrants: grants.Items,
 	}, nil
 }
@@ -339,6 +365,7 @@ func (r *reconciler) program(ctx context.Context, gw *v1.Gateway, compiled gatew
 		if err := r.recordHistory(ctx, gw, history, id); err != nil {
 			return programming{}, err
 		}
+		ctrl.LoggerFrom(ctx).Info("Associated tunnel", "tunnelID", id)
 	}
 	if caErr == nil {
 		rollout, caErr = r.observeCAs(ctx, rollout, compiled.CABundles)
@@ -359,13 +386,35 @@ func (r *reconciler) program(ctx context.Context, gw *v1.Gateway, compiled gatew
 	}
 	var ready bool
 	var connectorErr error
-	if tokenErr != nil || strings.TrimSpace(token) == "" {
+	var reason string
+	switch {
+	case tokenErr != nil || strings.TrimSpace(token) == "":
 		connectorErr = providerError("failed to obtain cloudflared connector token", tokenErr)
-	} else if accepted && caErr == nil {
+		reason = "tokenUnavailable"
+	case !accepted:
+		reason = "gatewayNotAccepted"
+	case caErr != nil:
+		reason = "caError"
+	default:
 		ready, err = r.ensureConnector(ctx, gw, token, rollout)
 		connectorErr = resourceError("reconcile cloudflared connector resources", err)
+		if connectorErr != nil {
+			reason = "connectorError"
+		}
 	}
-	retired, dnsErr := syncDNS(ctx, zones)
+	publishDNS := ready && !waitingForCA
+	if !publishDNS && len(required) > 0 {
+		log := ctrl.LoggerFrom(ctx).V(4)
+		if reason == "" {
+			log = log.WithValues("connectorReady", ready)
+			reason = "connectorPending"
+			if waitingForCA {
+				reason = "caPending"
+			}
+		}
+		log.Info("Deferring new DNS publication", "tunnelID", id, "reason", reason, "waitingForCA", waitingForCA)
+	}
+	retired, dnsErr := syncDNS(ctx, zones, publishDNS)
 	if dnsErr != nil {
 		dnsErr = providerError("failed to synchronize Cloudflare DNS", dnsErr)
 	}

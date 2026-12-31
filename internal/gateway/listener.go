@@ -144,7 +144,7 @@ func protocolBesidesTCP(a, b gatewayv1.Listener) gatewayv1.ProtocolType {
 	return b.Protocol
 }
 
-func (c *compiler) matchingListeners(parent gatewayv1.ParentReference, namespace string, kind gatewayv1.Kind) ([]*listener, *problem) {
+func (c *compiler) matchingListeners(parent gatewayv1.ParentReference, route metav1.Object, kind gatewayv1.Kind) ([]*listener, *problem) {
 	var listeners []*listener
 	selected := false
 	for i := range c.listeners {
@@ -153,7 +153,7 @@ func (c *compiler) matchingListeners(parent gatewayv1.ParentReference, namespace
 			continue
 		}
 		selected = true
-		if l.accepted && len(l.status.SupportedKinds) > 0 && l.status.SupportedKinds[0].Kind == kind && c.namespaceAllowed(l, namespace) {
+		if l.accepted && len(l.status.SupportedKinds) > 0 && l.status.SupportedKinds[0].Kind == kind && c.namespaceAllowed(l, route.GetNamespace()) {
 			listeners = append(listeners, l)
 		}
 	}
@@ -162,6 +162,20 @@ func (c *compiler) matchingListeners(parent gatewayv1.ParentReference, namespace
 	}
 	if len(listeners) == 0 {
 		return nil, &problem{string(gatewayv1.RouteReasonNotAllowedByListeners), "Selected listeners do not allow this route kind or namespace"}
+	}
+	if value, present := route.GetAnnotations()[RequirePostQuantumAnnotation]; present {
+		switch value {
+		case "true":
+			if !c.postQuantum {
+				return nil, unsupported("Annotation " + RequirePostQuantumAnnotation + " requires a Gateway with strict post-quantum mode enabled")
+			}
+			if c.postQuantumPending {
+				return nil, &problem{string(gatewayv1.RouteReasonPending), "Waiting for strict post-quantum connectors"}
+			}
+		case "false":
+		default:
+			return nil, unsupported("Annotation " + RequirePostQuantumAnnotation + " must be true or false")
+		}
 	}
 	return listeners, nil
 }

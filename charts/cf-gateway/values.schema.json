@@ -3,6 +3,7 @@
   "type": "object",
   "required": ["cloudflared"],
   "properties": {
+    "logLevel": { "enum": ["debug", "info", "warn", "error"] },
     "cloudflared": {
       "type": "object",
       "required": ["replicas", "run"],

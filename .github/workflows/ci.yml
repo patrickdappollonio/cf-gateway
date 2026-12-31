@@ -50,11 +50,13 @@ jobs:
           version: v4.3.3
       - name: Lint chart
         run: helm lint --strict charts/cf-gateway --set cloudflare.accountId=test --set cloudflare.apiToken=test
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ">=22.19.0 <23"
+      - run: npm ci
       - name: Test chart rendering
-        shell: bash
-        run: |
-          python3.12 -m venv "$RUNNER_TEMP/chart-venv"
-          "$RUNNER_TEMP/chart-venv/bin/python" -m pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'REQUIREMENTS'
-          PyYAML==6.0.5 --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426
-          REQUIREMENTS
-          "$RUNNER_TEMP/chart-venv/bin/python" charts/cf-gateway/tests/render_test.py
+        run: node --test charts/cf-gateway/tests/render.test.mjs
+      - name: Test website release selection
+        run: bash scripts/test-website-release.sh
+      - name: Test public release checks
+        run: bash scripts/test-public-release.sh

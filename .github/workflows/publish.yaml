@@ -2,42 +2,85 @@ name: Publish website
 
 on:
   workflow_dispatch:
-  release:
-    types: [created]
+  workflow_call:
+    secrets:
+      CLOUDFLARE_TOKEN:
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
   group: production
-  cancel-in-progress: false
+  queue: max
 
 jobs:
-  build:
+  resolve:
     runs-on: ubuntu-latest
     outputs:
-      publish: ${{ steps.gate.outputs.publish }}
+      version: ${{ steps.latest.outputs.version }}
+      sha: ${{ steps.latest.outputs.sha }}
+    steps:
+      - name: Require main for manual deployments
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Select main to deploy the latest stable release'
+            exit 1
+          fi
+      - &selection
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: selection
+          sparse-checkout: scripts/website-release.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - &latest
+        name: Resolve latest stable GitHub release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          source selection/scripts/website-release.sh
+          requested_tag=''
+          expected_sha=''
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            requested_tag=$GITHUB_REF_NAME
+            expected_sha=$GITHUB_SHA
+          fi
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          version=$(select_website_version "$tag" "$requested_tag" "${BUILD_SHA:+${BUILD_VERSION:?}}")
+          if [[ -z $version ]]; then
+            echo 'Skipping an older release'
+            exit 0
+          fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq '.sha')
+          verify_website_commit "$sha" "$expected_sha" "${BUILD_SHA:-}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.sha != ''
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - name: Check deployment ref and release commit
-        id: gate
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            number='(0|[1-9][0-9]*)'
-            identifier="($number|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)"
-            if [[ "$GITHUB_REF" != refs/heads/main && ! "$GITHUB_REF" =~ ^refs/tags/v$number\.$number\.$number(-$identifier(\.$identifier)*)?$ ]]; then
-              echo "::error::Select main or a vMAJOR.MINOR.PATCH tag with an optional prerelease"
-              exit 1
-            fi
-          else
-            message=$(git log -1 --format=%B)
-            if [[ "$message" == *'[deploy-skip]'* ]]; then
-              exit 0
-            fi
-          fi
-          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-flags: --debug=false # An explicit value drops the setup action's default insecure entitlements.
+      - name: Verify public controller image and chart
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: bash scripts/verify-public-release.sh "${GITHUB_REPOSITORY_OWNER,,}" "$VERSION"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ">=22.19.0 <23"
@@ -45,6 +88,7 @@ jobs:
       - run: npm --prefix website test
       - run: npm --prefix website run build
         env:
+          CF_GATEWAY_VERSION: ${{ needs.resolve.outputs.version }}
           SITE_ORIGIN: ${{ vars.SITE_ORIGIN || 'https://cf-gateway.dev' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -55,15 +99,18 @@ jobs:
           retention-days: 1
 
   deploy:
-    needs: build
-    if: needs.build.outputs.publish == 'true'
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     environment:
       name: Production
       url: https://cf-gateway.dev
+    env:
+      BUILD_SHA: ${{ needs.resolve.outputs.sha }}
+      BUILD_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -73,6 +120,8 @@ jobs:
         with:
           name: dist
           path: website/dist
+      - *selection
+      - *latest
       - name: Publish website
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}

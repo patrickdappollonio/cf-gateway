@@ -397,81 +397,97 @@ A previous rollout can still look ready. Find the `cfg-<Gateway UID>` Deployment
 
 Wait for that exact Deployment revision to finish. Count only pods that haven’t reached `Failed` or `Succeeded`. You need exactly the desired number, all ready, with no old or terminating connectors. Check that the `cf-gateway.dev/ca-uid` annotation on each pod matches the template and the Gateway reports `Programmed=True` for its current generation.
 
-<details><summary>Check the rollout with Python 3 (optional)</summary>
+<details><summary>Check the rollout with Node.js (optional)</summary>
 
-Run this check with Python 3.8 or later from the directory containing the intended `ca.crt`. Adjust the release namespace and Gateway details for each Gateway using the ConfigMap.
+Run this check with Node.js 22 or later from the directory containing the intended `ca.crt`. Adjust the release namespace and Gateway details for each Gateway using the ConfigMap.
 
 ```sh #check-ca Check the connector CA bundle
-python3 - <<'PYTHON'
-import hashlib, json, ssl, subprocess
-from pathlib import Path
+node - <<'NODE'
+const { execFileSync } = require('node:child_process');
+const { createHash, X509Certificate } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 
-release = "cf-gateway"
-gateway = ("notes-tls", "gateway", "public")
-ca_uid = "cf-gateway.dev/ca-uid"
+const release = 'cf-gateway';
+const gateway = ['notes-tls', 'gateway', 'public'];
+const caUID = 'cf-gateway.dev/ca-uid';
 
-def kubectl(namespace, *args):
-    try:
-        return subprocess.check_output(["kubectl", "-n", namespace, *args])
-    except (OSError, subprocess.CalledProcessError) as err:
-        raise SystemExit(f"{err}\nCheck kubectl access and rollout status, then retry.")
+function fail(message) {
+  console.error(message);
+  process.exit(1);
+}
 
-def get(namespace, *args):
-    return json.loads(kubectl(namespace, "get", *args, "-o", "json"))
+function kubectl(namespace, ...args) {
+  try {
+    return execFileSync('kubectl', ['-n', namespace, ...args], { encoding: 'utf8', maxBuffer: Infinity });
+  } catch (error) {
+    fail(error.message + '\nCheck kubectl access and rollout status, then retry.');
+  }
+}
 
-def digest(data):
-    return hashlib.sha256(data).hexdigest() + ".crt"
+function get(namespace, ...args) {
+  return JSON.parse(kubectl(namespace, 'get', ...args, '-o', 'json'));
+}
 
-end = "-----END CERTIFICATE-----"
-try:
-    blocks = Path("ca.crt").read_text().strip().split(end)
-    certs = dict.fromkeys(ssl.PEM_cert_to_DER_cert(b.strip() + end) for b in blocks[:-1])
-except (OSError, ValueError) as err:
-    raise SystemExit(f"Check ca.crt and retry. {err}")
-if not certs or blocks[-1] or b"" in certs:
-    raise SystemExit("Check the PEM certificates in ca.crt and retry.")
-key = digest("".join(ssl.DER_cert_to_PEM_cert(c) for c in certs).encode())
-path = digest(b"notes-tls/notes-trust")
-print("Expected path and key:", path, key)
+function digest(data) {
+  return createHash('sha256').update(data).digest('hex') + '.crt';
+}
 
-def matches(spec):
-    return any(i["path"] == path and i["key"] == key
-               for v in spec.get("volumes", []) if v["name"] == "cf-gateway-ca"
-               for i in v.get("secret", {}).get("items", []))
+const certs = new Set();
+try {
+  const end = '-----END CERTIFICATE-----';
+  const blocks = readFileSync('ca.crt', 'utf8').trim().split(end);
+  if (blocks.pop() || !blocks.length) throw Error('Expected complete PEM certificates.');
+  for (const block of blocks) {
+    const pem = block.trimStart() + end;
+    if (!pem.startsWith('-----BEGIN CERTIFICATE-----')) throw Error('Invalid PEM block.');
+    certs.add(new X509Certificate(pem).toString());
+  }
+} catch (error) {
+  fail('Check ca.crt and retry. ' + error.message);
+}
+const key = digest([...certs].join(''));
+const path = digest('notes-tls/notes-trust');
+console.log('Expected path and key:', path, key);
 
-uid = get(*gateway)["metadata"]["uid"]
-name = "deployment/cfg-" + uid
-deployment = get(release, name)
-generation = deployment["metadata"]["generation"]
-template = deployment["spec"]["template"]
-revision = deployment["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision")
-expected_uid = template.get("metadata", {}).get("annotations", {}).get(ca_uid)
-if (not revision or not expected_uid or not matches(template["spec"]) or
-        deployment.get("status", {}).get("observedGeneration") != generation):
-    raise SystemExit("Wait for the expected bundle in the Deployment, then retry.")
-kubectl(release, "rollout", "status", name, "--revision=" + revision, "--timeout=5m")
-result = get(release, "pods", "-l", "cf-gateway.dev/gateway-uid=" + uid)
-pods = [p for p in result.get("items") or []
-        if p.get("status", {}).get("phase") not in ("Failed", "Succeeded")]
-if not pods or len(pods) != deployment["spec"].get("replicas"):
-    raise SystemExit("Wait for the desired replica count, then retry.")
-for pod in pods:
-    meta = pod["metadata"]
-    conditions = pod.get("status", {}).get("conditions", [])
-    ready = any(c["type"] == "Ready" and c["status"] == "True" for c in conditions)
-    if (meta.get("deletionTimestamp") or not ready or not matches(pod["spec"]) or
-            meta.get("annotations", {}).get(ca_uid) != expected_uid):
-        raise SystemExit("Wait for old pods to leave and new pods to be ready, then retry.")
-gw = get(*gateway)
-if gw["metadata"]["uid"] != uid or not any(
-        c["type"] == "Programmed" and c["status"] == "True" and
-        c.get("observedGeneration") == gw["metadata"]["generation"]
-        for c in gw.get("status", {}).get("conditions", [])):
-    raise SystemExit("Check Gateway programming, then retry.")
-if get(release, name)["metadata"]["generation"] != generation:
-    raise SystemExit("Deployment changed during the check. Retry with the new revision.")
-print("All connectors have the expected bundle and the Gateway is programmed")
-PYTHON
+function matches(spec) {
+  return spec.volumes?.some(volume => volume.name === 'cf-gateway-ca' &&
+    volume.secret?.items?.some(item => item.path === path && item.key === key));
+}
+
+const uid = get(...gateway).metadata.uid;
+const name = 'deployment/cfg-' + uid;
+const deployment = get(release, name);
+const { generation, annotations } = deployment.metadata;
+const revision = annotations?.['deployment.kubernetes.io/revision'];
+const template = deployment.spec.template;
+const expectedUID = template.metadata.annotations?.[caUID];
+if (!revision || !expectedUID || !matches(template.spec) ||
+    deployment.status?.observedGeneration !== generation) {
+  fail('Wait for the expected bundle in the Deployment, then retry.');
+}
+kubectl(release, 'rollout', 'status', name, '--revision=' + revision, '--timeout=5m');
+const result = get(release, 'pods', '-l', 'cf-gateway.dev/gateway-uid=' + uid);
+const pods = (result.items ?? []).filter(p => !['Failed', 'Succeeded'].includes(p.status?.phase));
+if (!pods.length || pods.length !== deployment.spec.replicas) {
+  fail('Wait for the desired replica count, then retry.');
+}
+for (const pod of pods) {
+  const ready = pod.status?.conditions?.some(c => c.type === 'Ready' && c.status === 'True');
+  if (pod.metadata.deletionTimestamp || !ready || !matches(pod.spec) ||
+      pod.metadata.annotations?.[caUID] !== expectedUID) {
+    fail('Wait for old pods to leave and new pods to be ready, then retry.');
+  }
+}
+const gw = get(...gateway);
+if (gw.metadata.uid !== uid || !gw.status?.conditions?.some(c =>
+    c.type === 'Programmed' && c.status === 'True' && c.observedGeneration === gw.metadata.generation)) {
+  fail('Check Gateway programming, then retry.');
+}
+if (get(release, name).metadata.generation !== generation) {
+  fail('Deployment changed during the check. Retry with the new revision.');
+}
+console.log('All connectors have the expected bundle and the Gateway is programmed');
+NODE
 ```
 
 </details>

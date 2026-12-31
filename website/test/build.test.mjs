@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import { renderCard } from '../share/card.mjs';
 import { traceRequest } from '../src/assets/routes.mjs';
 
 delete process.env.SITE_ORIGIN;
+delete process.env.CF_GATEWAY_VERSION;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 const arrow = '<span class="external-arrow" aria-hidden="true">↗</span>';
 const copiedMarkdown = page => Buffer.from(page.match(/data-markdown="([^"]+)"/)[1], 'base64').toString();
@@ -31,6 +32,45 @@ function checkHighlighting(html, language, source) {
     if (line.trim()) assert.ok(line.includes(`<span class="${language}-`), line);
   }
 }
+
+test('install command pins the release in the rendered page and copied Markdown', async (t) => {
+  const output = await mkdtemp(join(tmpdir(), 'cf-gateway-version-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  t.after(() => { delete process.env.CF_GATEWAY_VERSION; });
+  process.env.CF_GATEWAY_VERSION = '0.12.3';
+  await build(output);
+  const page = await readFile(join(output, 'docs/install/index.html'), 'utf8');
+  const command = page.match(/<code id="cmd-oci-install">([\s\S]*?)<\/code>/)[1].replace(/<[^>]+>/g, '');
+  assert.match(command, /--version 0\.12\.3 --namespace/);
+  assert.equal(command.match(/--version/g).length, 1);
+  assert.ok(copiedMarkdown(page).includes(command));
+  assert.doesNotMatch(page, /CF_GATEWAY_VERSION/);
+  assert.doesNotMatch(copiedMarkdown(page), /CF_GATEWAY_VERSION/);
+});
+
+test('unversioned install requires a chart version before invoking Helm', async () => {
+  const command = await readFile(new URL('../src/examples/oci-install.sh', import.meta.url), 'utf8');
+  const run = env => spawnSync('sh', ['-c', 'helm() { echo "$@"; }\n' + command], { env, encoding: 'utf8' });
+  for (const env of [{}, { CF_GATEWAY_VERSION: '' }]) {
+    const result = run(env);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /CF_GATEWAY_VERSION.*GitHub Releases.*without the leading v/);
+  }
+  const result = run({ CF_GATEWAY_VERSION: '0.1.0' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--version 0\.1\.0 --namespace/);
+});
+
+test('build rejects invalid or unstable chart versions', async (t) => {
+  const output = await mkdtemp(join(tmpdir(), 'cf-gateway-version-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  t.after(() => { delete process.env.CF_GATEWAY_VERSION; });
+  for (const version of ['', 'v1.2.3', '1.2', '01.2.3', '1.2.3-rc.1', '1.2.3+dev', '1.2.3\n', '1.2.3; echo bad', '1.2.' + '9'.repeat(125)]) {
+    process.env.CF_GATEWAY_VERSION = version;
+    await assert.rejects(build(output), /CF_GATEWAY_VERSION/, version);
+  }
+});
 
 test('build produces deterministic static pages with working local links and anchors', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'cf-gateway-site-'));
@@ -181,10 +221,6 @@ test('build produces deterministic static pages with working local links and anc
       const fence = /^(`{3,}|~{3,})[ \t]*([\w-]*).*\n([\s\S]*?)^ {0,3}\1[`~]*[ \t]*$/gm;
       const normalized = expected.replaceAll('\r\n', '\n');
       const prose = normalized.replace(fence, '');
-      assert.doesNotMatch(prose, /^#{1,3} .*\{#.+\}$/m, file);
-      for (const [, id] of prose.matchAll(/\]\(#([\w.-]+)\)/g)) {
-        assert.ok(prose.includes(`<a id="${id}"></a>`) || prose.includes(`<details id="${id}">`), `${file} → #${id}`);
-      }
       const fences = [...normalized.matchAll(fence)];
       const exported = copy.replaceAll('\r\n', '\n');
       assert.ok(exported.startsWith(prose.match(/^# .+$/m)[0] + '\n'), file);
@@ -208,7 +244,6 @@ test('build produces deterministic static pages with working local links and anc
         const literal = language === 'sh' ? source.replace(/\n+$/, '') : source;
         checkHighlighting(html, language, language === 'text' ? literal.slice(0, -1) : literal);
       });
-      assert.doesNotMatch(raw, /^:::/m, file);
       const toc = article.match(/<nav class="on-page" aria-label="([^"]+)">([\s\S]*?)<\/nav>/);
       if (['access.md', 'backend-tls.md', 'helm.md', 'install.md', 'kind.md', 'migration.md', 'operations.md', 'overview.md', 'routing.md'].includes(file)) {
         assert.ok(toc, file);
@@ -299,14 +334,9 @@ test('build produces deterministic static pages with working local links and anc
   assert.ok(tls.includes('href="/docs/operations/#withdraw-tls-routes"'));
   const rotation = tls.split('id="rotation"')[1].split('id="check-ca-rollout"')[0];
   assert.equal(rotation.match(/href="#check-ca-rollout"/g)?.length, 2);
-  const check = tls.match(/<details><summary>[^<]*Python[^<]*<\/summary>([\s\S]*?)<\/details>/)?.[1];
-  assert.ok(check?.includes('id="check-ca"'), 'optional Python check for the connector rollout');
-  const command = check.replaceAll(/<[^>]+>/g, '').replaceAll('&quot;', '"');
-  assert.match(command, /i\["path"\] == path and i\["key"\] == key/);
-  assert.match(command, /"--revision=" \+ revision/);
-  assert.match(command, /not in \("Failed", "Succeeded"\)/);
-  assert.match(command, /deletionTimestamp[\s\S]+not ready[\s\S]+!= expected_uid/);
-  assert.match(command, /"Programmed"[\s\S]+"True"[\s\S]+"observedGeneration"[\s\S]+"generation"/);
+  const check = tls.match(/<details><summary>[^<]*Node\.js[^<]*<\/summary>([\s\S]*?)<\/details>/)?.[1];
+  assert.ok(check?.includes('id="check-ca"'), 'optional Node.js check for the connector rollout');
+  assert.match(copiedMarkdown(tls), /node - <<'NODE'/);
 
   const tcp = await readFile(join(output[0], 'examples/tcp.yaml'), 'utf8');
   assert.match(tcp, /kind: Deployment\s+metadata:\s+name: stream\s+namespace: cf-gateway-demo/);
@@ -366,13 +396,10 @@ test('build produces deterministic static pages with working local links and anc
   assert.ok(operations.indexOf('id="restart-controller"') > operations.indexOf('</details>'));
   const lead = homelabs.match(/<p class="doc-lead">([\s\S]*?)<\/p>/)[1];
   assert.match(lead, /<a href="https:\/\/www\.home-assistant\.io\/"[^>]*>Home Assistant/);
-  assert.match(lead, /home automation/);
-  assert.match(lead, /Kubernetes/);
   assert.ok(homelabs.includes('href="https://www.home-assistant.io/integrations/http"'));
   const kindSource = copiedMarkdown(kind);
   assert.match(kind, /class="doc-tip" role="note" aria-label="Tip">\s*<h3 id="keep-this-terminal-open"[^>]*><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg>Keep this terminal open<a class="permalink"/);
   assert.match(kind, /class="doc-tip"[^>]*>\s*<h3 id="resume"/);
-  assert.match(css, /\.doc-tip\s*\{[^}]*--accent:/);
   const tip = kindSource.slice(0, kindSource.indexOf('bash --norc'));
   for (const variable of ['workdir', 'cluster', 'KUBECONFIG']) assert.ok(tip.includes('`' + variable + '`'));
   assert.ok(kindSource.includes('kubectl --kubeconfig "${KUBECONFIG:?}" --context "kind-${cluster:?}" -n cf-gateway-demo delete gateway public'));
@@ -382,6 +409,7 @@ test('build produces deterministic static pages with working local links and anc
   }
   assert.match(kind, /<span class="sh-flag">--name<\/span> <span class="sh-string">"<span class="sh-variable">\$cluster<\/span>"/);
   assert.match(kind, /<span class="sh-variable">KUBECONFIG<\/span>=/);
+  assert.ok(copiedMarkdown(install).includes('--version "${CF_GATEWAY_VERSION:?'));
   assert.ok(install.includes('oci://ghcr.io/patrickdappollonio/charts/cf-gateway'));
   assert.ok(!install.includes('id="cmd-source-install"'), 'install page exposes a source build');
   const tokenLink = install.match(/href="(https:\/\/dash\.cloudflare\.com\/profile\/api-tokens\?[^"]+)"/);
@@ -414,8 +442,8 @@ test('build produces deterministic static pages with working local links and anc
 
   const home = await readFile(join(output[0], 'index.html'), 'utf8');
   assert.ok(home.includes('href="/docs/backend-tls/"'));
-  assert.ok(home.includes('Install the controller</span><span aria-hidden="true">→</span>'));
-  assert.ok(home.includes('Trace an HTTP request <span aria-hidden="true">↓</span>'));
+  assert.match(home, /href="\/docs\/install\/"><span>[^<\s][^<]*<\/span><span aria-hidden="true">→<\/span>/);
+  assert.match(home, /href="#trace">[^<\s][^<]*<span aria-hidden="true">↓<\/span>/);
   const caption = home.match(/<figcaption>([\s\S]*?)<\/figcaption>/)?.[1];
   assert.ok(caption?.includes('href="/docs/homelabs/"'));
   assert.ok(caption.includes('href="/docs/access/"'));

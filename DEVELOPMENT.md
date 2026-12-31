@@ -22,14 +22,17 @@ helm upgrade --install cf-gateway ./charts/cf-gateway --namespace cf-gateway \
 
 ## Tests
 
-[CI](.github/workflows/ci.yml) runs the Go checks and chart render tests on pull requests and pushes to `main`. The chart tests require Helm, Python 3, and PyYAML.
+[CI](.github/workflows/ci.yml) runs Go, Helm and release checks on pull requests and pushes to `main`. The chart and release tests use Helm, Node.js 22.19 or later, Bash and jq.
 
 ```sh
 go test ./...
 go test -race ./...
 go vet ./...
 helm lint --strict charts/cf-gateway --set cloudflare.accountId=test --set cloudflare.apiToken=test
-python3 charts/cf-gateway/tests/render_test.py
+npm ci
+node --test charts/cf-gateway/tests/render.test.mjs
+bash scripts/test-website-release.sh
+bash scripts/test-public-release.sh
 shellcheck test/e2e/http.sh
 ```
 
@@ -59,7 +62,7 @@ Set `E2E_RELEASE_NAMESPACE`, `E2E_HELM_RELEASE`, or `E2E_GATEWAY_CLASS` if you c
 
 ## OCI release
 
-[The release workflow](.github/workflows/release.yml) runs on pushed `vMAJOR.MINOR.PATCH` tags with an optional SemVer prerelease suffix. It uses the repository owner's lowercase name for the GHCR package paths, sets the chart and app versions from the tag, and checks the packaged chart renders its matching image. It pushes the Linux amd64 and arm64 images before pushing the chart. The workflow uses the repository's `GITHUB_TOKEN` with package write access.
+[The release workflow](.github/workflows/release.yml) runs when you publish a GitHub release tagged `vMAJOR.MINOR.PATCH` with an optional SemVer prerelease suffix. It uses the repository owner's lowercase name for the GHCR package paths, sets the chart and app versions from the tag, and checks the packaged chart renders its matching image. It pushes the Linux amd64 and arm64 images before pushing the chart. The workflow uses the repository's `GITHUB_TOKEN` with package write access.
 
 To package and verify an archive locally with the checkout's default versions, run these commands from the repository root.
 
@@ -165,7 +168,7 @@ Start a callout with `> [!WARNING]`, `> [!NOTE]` or `> [!TIP]`. To replace the d
 
 The `cf-gateway` Worker serves `website/dist` at <https://cf-gateway.dev>. [cloudflare.config.ts](cloudflare.config.ts) defines the domains and static asset handling. Static builds use the production origin by default, including on previews. Set `SITE_ORIGIN` to override it.
 
-To check the deployment locally without uploading files, use Node.js 22.19.0 or later and run the following from the repository root. Only the deployment tooling needs `npm ci`, which installs the pinned `cf` CLI (1.4.0).
+To check the deployment locally without uploading files, use Node.js 22.19.0 or later and run the following from the repository root. `npm ci` installs the pinned `cf` CLI and the YAML parser for the chart and workflow tests.
 
 ```sh
 npm ci
@@ -176,11 +179,11 @@ CF_SEND_TELEMETRY=false npx cf deploy website/dist --dry-run
 
 #### Deployment workflows
 
-- [publish.yaml](.github/workflows/publish.yaml) deploys to the GitHub `Production` environment on GitHub release creation (`types: [created]`) or manual dispatch (`workflow_dispatch`) from `main` or a version tag. Put `[deploy-skip]` in the tagged commit message to skip automatic website deployment. [GitHub skips the creation event for drafts](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release). If publishing a draft leaves the site unchanged, run `gh workflow run publish.yaml --ref v1.2.3` with the actual release tag.
+- [publish.yaml](.github/workflows/publish.yaml) deploys the latest stable GitHub release to the `Production` environment after it verifies public access to the image and chart. Put `[deploy-skip]` in the tagged commit message to skip automatic website deployment. Manual runs from `main` use the latest stable release.
 - [check.yaml](.github/workflows/check.yaml) tests and builds pull requests. For same-repository pull requests opened by anyone except Dependabot, it also deploys to the GitHub `Preview` environment at `https://pr-N.previews.cf-gateway.dev`, where `N` is the pull request number.
 - [preview-cleanup.yaml](.github/workflows/preview-cleanup.yaml) deletes the preview and marks the deployment inactive when the pull request closes or merges.
 
-Pushing to `main` or pushing a tag alone does not publish the website. The [OCI release](#oci-release) still publishes to GHCR on version tags. Website deployments have no schedule or cache purge step.
+Pushing to `main` or pushing a tag alone does not publish the website. Website deployments have no schedule or cache purge step.
 
 #### First deployment and verification
 
@@ -188,6 +191,6 @@ Preview jobs use deployment tools from the pull request’s base commit. A pull 
 
 1. Confirm the `cf-gateway.dev` zone is active in Cloudflare. Check existing domain bindings, routes and redirects for both hostnames in the config. Save their DNS records privately before switching hosts.
 2. Open the [website token template](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22page%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22cache%22%2C%22type%22%3A%22purge%22%7D%2C%7B%22key%22%3A%22memberships%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22user_details%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&mode=zone&zoneId=&name=cf-gateway%20website). Remove Pages Write and Cache Purge, which this site doesn’t use. Check that Workers Scripts Write and Account Settings Read apply only to the owning account and Workers Routes Write only to the `cf-gateway.dev` zone. Keep read access to user details and memberships for account discovery. Store this dedicated website token through the hidden prompt of `gh secret set CLOUDFLARE_TOKEN`. Cleanup runs outside the deployment environments, so use a repository Actions secret. Keep credentials out of files and chat.
-3. Run `gh workflow run publish.yaml --ref main` to publish. The first production deploy binds both domains. Until then the preview job may fail to obtain a URL. Check that `curl -sSI https://cf-gateway.dev/` returns `200` and `X-Content-Type-Options: nosniff`.
+3. After publishing a stable release, you can retry with `gh workflow run publish.yaml --ref main`. The first production deploy binds both domains. Until then the preview job may fail to obtain a URL. Check that `curl -sSI https://cf-gateway.dev/` returns `200` and `X-Content-Type-Options: nosniff`.
 4. **Previews are public until protected.** Enable Zero Trust and open **Workers & Pages → cf-gateway → Access**. Enable [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) for **Previews only**, choose **Cloudflare account** to admit account members, then apply the policy.
 5. Check every preview URL without credentials, for example `curl -sSI https://pr-12.previews.cf-gateway.dev/`. Expect a `302` to `*.cloudflareaccess.com`, a `401` or a `403`. A `200` means the preview is public. Retry inconclusive responses after DNS and TLS are ready. Sign in as a member to verify the page and its `X-Robots-Tag: noindex` header.

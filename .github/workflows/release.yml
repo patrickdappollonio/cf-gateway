@@ -1,8 +1,8 @@
 name: Release
 
 on:
-  push:
-    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+  release:
+    types: [published]
 
 permissions: {}
 
@@ -16,6 +16,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      website: ${{ steps.website.outputs.website }}
     defaults:
       run:
         shell: bash
@@ -25,7 +27,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           number='(0|[1-9][0-9]*)'
           identifier="($number|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)"
-          if [[ ! "$version" =~ ^$number\.$number\.$number(-$identifier(\.$identifier)*)?$ || ${#version} -gt 128 ]]; then
+          if [[ "$GITHUB_REF_NAME" != v* || ! "$version" =~ ^$number\.$number\.$number(-$identifier(\.$identifier)*)?$ || ${#version} -gt 128 ]]; then
             echo 'Release tag must be vMAJOR.MINOR.PATCH with an optional SemVer prerelease and a Docker-compatible version.' >&2
             exit 1
           fi
@@ -38,6 +40,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check eligibility for automatic website deployment
+        id: website
+        env:
+          PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
+        run: |
+          message=$(git log -1 --format=%B)
+          if [[ "$PRERELEASE" == false && "$GITHUB_REF_NAME" != *-* && "$message" != *'[deploy-skip]'* ]]; then
+            echo 'website=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.3
@@ -69,3 +80,12 @@ jobs:
         run: |
           printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           helm push "$RUNNER_TEMP/cf-gateway-$VERSION.tgz" "$CHART_REGISTRY"
+
+  website:
+    needs: publish
+    if: needs.publish.outputs.website == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish.yaml
+    secrets:
+      CLOUDFLARE_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}

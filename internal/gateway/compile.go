@@ -12,6 +12,7 @@ import (
 )
 
 const ControllerName gatewayv1.GatewayController = "cf-gateway.dev/controller"
+const RequirePostQuantumAnnotation = AnnotationPrefix + "require-post-quantum"
 
 const (
 	httpRouteKind = "HTTPRoute"
@@ -43,6 +44,8 @@ type Snapshot struct {
 	Namespaces         []corev1.Namespace
 	ReferenceGrants    []gatewayv1.ReferenceGrant
 	ClusterDomain      string
+	DefaultPostQuantum bool
+	PostQuantumPending bool
 }
 
 // Result contains desired rules in first-match order and conditions owned by the compiler.
@@ -65,6 +68,8 @@ type problem struct {
 type compiler struct {
 	gateway              *gatewayv1.Gateway
 	clusterDomain        string
+	postQuantum          bool
+	postQuantumPending   bool
 	allowedExternalNames map[string]struct{}
 	namespaces           map[string]*corev1.Namespace
 	services             map[types.NamespacedName]*corev1.Service
@@ -96,11 +101,13 @@ func compile(snapshot Snapshot) Result {
 	}
 
 	c := compiler{
-		gateway:       snapshot.Gateway,
-		clusterDomain: strings.TrimSuffix(cmp.Or(snapshot.ClusterDomain, "cluster.local"), "."),
-		namespaces:    make(map[string]*corev1.Namespace, len(snapshot.Namespaces)),
-		services:      make(map[types.NamespacedName]*corev1.Service, len(snapshot.Services)),
-		grants:        make(map[string][]*gatewayv1.ReferenceGrant),
+		gateway:            snapshot.Gateway,
+		postQuantum:        PostQuantumEnabled(snapshot.Gateway, snapshot.DefaultPostQuantum),
+		postQuantumPending: snapshot.PostQuantumPending,
+		clusterDomain:      strings.TrimSuffix(cmp.Or(snapshot.ClusterDomain, "cluster.local"), "."),
+		namespaces:         make(map[string]*corev1.Namespace, len(snapshot.Namespaces)),
+		services:           make(map[types.NamespacedName]*corev1.Service, len(snapshot.Services)),
+		grants:             make(map[string][]*gatewayv1.ReferenceGrant),
 	}
 	for i := range snapshot.Namespaces {
 		ns := &snapshot.Namespaces[i]
@@ -151,7 +158,14 @@ func ValidClusterDomain(domain string) bool {
 	return validHostname(domain, false)
 }
 
+func PostQuantumEnabled(gw *gatewayv1.Gateway, operator bool) bool {
+	return operator || gw.Annotations[RequirePostQuantumAnnotation] == "true"
+}
+
 func (c *compiler) validateGateway() *problem {
+	if value, present := c.gateway.Annotations[RequirePostQuantumAnnotation]; present && value != "true" && value != "false" {
+		return &problem{string(gatewayv1.GatewayReasonInvalidParameters), "Gateway annotation " + RequirePostQuantumAnnotation + " must be true or false"}
+	}
 	spec := c.gateway.Spec
 	switch {
 	case !ValidClusterDomain(c.clusterDomain):

@@ -13,6 +13,7 @@ import (
 	cf "github.com/cloudflare/cloudflare-go/v7"
 	"github.com/cloudflare/cloudflare-go/v7/option"
 	"github.com/cloudflare/cloudflare-go/v7/zero_trust"
+	"github.com/go-logr/logr"
 )
 
 // Rule describes one ordered ingress match and whether it needs DNS publication.
@@ -95,7 +96,7 @@ func (c *Client) syncIngress(ctx context.Context, id string, desired tunnelConfi
 			Config tunnelConfig `json:"config"`
 		} `json:"result"`
 	}
-	_, err = c.tunnels.Configurations.Get(ctx, id, zero_trust.TunnelCloudflaredConfigurationGetParams{
+	_, err = c.tunnels.Configurations.Get(withOperation(ctx, "get tunnel configuration"), id, zero_trust.TunnelCloudflaredConfigurationGetParams{
 		AccountID: cf.String(c.accountID),
 	}, option.WithResponseBodyInto(&current))
 	switch {
@@ -111,6 +112,7 @@ func (c *Client) syncIngress(ctx context.Context, id string, desired tunnelConfi
 			return publicError("cannot compare the current Cloudflare ingress configuration")
 		}
 		if bytes.Equal(body, currentBody) {
+			logr.FromContextOrDiscard(ctx).V(4).Info("Tunnel configuration unchanged")
 			return nil
 		}
 	}
@@ -118,7 +120,7 @@ func (c *Client) syncIngress(ctx context.Context, id string, desired tunnelConfi
 	var updated struct {
 		Success bool `json:"success"`
 	}
-	_, err = c.tunnels.Configurations.Update(ctx, id, zero_trust.TunnelCloudflaredConfigurationUpdateParams{
+	_, err = c.tunnels.Configurations.Update(withOperation(ctx, "update tunnel configuration"), id, zero_trust.TunnelCloudflaredConfigurationUpdateParams{
 		AccountID: cf.String(c.accountID),
 	}, option.WithRequestBody("application/json", body), option.WithResponseBodyInto(&updated))
 	if err != nil {
@@ -127,5 +129,6 @@ func (c *Client) syncIngress(ctx context.Context, id string, desired tunnelConfi
 	if !updated.Success {
 		return publicError("Cloudflare update tunnel configuration: unsuccessful response")
 	}
+	logr.FromContextOrDiscard(ctx).Info("Published tunnel configuration", "rules", len(desired.Ingress)-1)
 	return nil
 }

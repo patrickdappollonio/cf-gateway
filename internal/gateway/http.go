@@ -63,7 +63,7 @@ func (c *compiler) compileHTTP(route *gatewayv1.HTTPRoute, result *Result) []gat
 	seen := make(map[*listener]bool)
 	statuses := make([]gatewayv1.RouteParentStatus, 0, len(parents))
 	for _, parent := range parents {
-		listeners, attachmentProblem := c.matchingListeners(parent, route.Namespace, httpRouteKind)
+		listeners, attachmentProblem := c.matchingListeners(parent, route, httpRouteKind)
 		if attachmentProblem != nil {
 			statuses = append(statuses, parentStatus(parent, route.Generation, attachmentProblem, diagnostics, nil))
 			continue

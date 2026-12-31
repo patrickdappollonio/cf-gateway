@@ -11,6 +11,7 @@ import { renderCard } from '../share/card.mjs';
 import { traceRequest } from '../src/assets/routes.mjs';
 
 delete process.env.SITE_ORIGIN;
+delete process.env.SITE_ANALYTICS;
 delete process.env.CF_GATEWAY_VERSION;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 const arrow = '<span class="external-arrow" aria-hidden="true">↗</span>';
@@ -72,6 +73,22 @@ test('build rejects invalid or unstable chart versions', async (t) => {
   }
 });
 
+test('production builds include analytics once in the head of every page', async (t) => {
+  const output = await mkdtemp(join(tmpdir(), 'cf-gateway-analytics-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  t.after(() => { delete process.env.SITE_ANALYTICS; });
+  process.env.SITE_ANALYTICS = 'true';
+  await build(output);
+  const script = '<script defer src="https://m.blogmetrics.fyi/script.js" data-website-id="d42288e6-71c2-4c57-ac7f-0dc679db5500"></script>';
+  const pages = (await files(output)).filter(name => name.endsWith('.html'));
+  assert.ok(pages.includes('404.html'));
+  for (const name of pages) {
+    const html = await readFile(join(output, name), 'utf8');
+    assert.ok(html.match(/<head>([\s\S]*?)<\/head>/)[1].includes(script), name);
+    assert.equal(html.match(/m\.blogmetrics\.fyi/g).length, 1, name);
+  }
+});
+
 test('build produces deterministic static pages with working local links and anchors', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'cf-gateway-site-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
@@ -109,7 +126,7 @@ test('build produces deterministic static pages with working local links and anc
   }
   const requiredSections = [
     ['Documentation', ['/docs/', '/docs/install/', '/docs/helm/', '/docs/routing/', '/docs/operations/']],
-    ['Guides', ['/docs/kind/', '/docs/homelabs/', '/docs/multiple-domains/', '/docs/migration/', '/docs/access/', '/docs/backend-tls/']],
+    ['Guides', ['/docs/kind/', '/docs/homelabs/', '/docs/multiple-domains/', '/docs/migration/', '/docs/access/', '/docs/backend-tls/', '/docs/post-quantum/']],
   ];
   const requiredPaths = new Set(requiredSections.flatMap(([, paths]) => paths));
   const css = await readFile(join(output[0], 'assets/site.css'), 'utf8');
@@ -121,6 +138,7 @@ test('build produces deterministic static pages with working local links and anc
     if (!name.endsWith('.html')) continue;
 
     const markup = source.toString();
+    assert.doesNotMatch(markup, /m\.blogmetrics\.fyi/, name);
     for (const [link, attrs, label] of markup.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
       const href = attrs.match(/\shref="([^"]+)"/)?.[1];
       const url = new URL(href ?? '', 'https://cf-gateway.dev');
@@ -245,7 +263,7 @@ test('build produces deterministic static pages with working local links and anc
         checkHighlighting(html, language, language === 'text' ? literal.slice(0, -1) : literal);
       });
       const toc = article.match(/<nav class="on-page" aria-label="([^"]+)">([\s\S]*?)<\/nav>/);
-      if (['access.md', 'backend-tls.md', 'helm.md', 'install.md', 'kind.md', 'migration.md', 'operations.md', 'overview.md', 'routing.md'].includes(file)) {
+      if (['access.md', 'backend-tls.md', 'helm.md', 'install.md', 'kind.md', 'migration.md', 'operations.md', 'overview.md', 'post-quantum.md', 'routing.md'].includes(file)) {
         assert.ok(toc, file);
         assert.equal(toc[1], file === 'helm.md' ? 'Helm settings by topic' : 'On this page');
         const links = [...toc[2].matchAll(/<a href="#([^"]+)">([^<]+)<\/a>/g)];

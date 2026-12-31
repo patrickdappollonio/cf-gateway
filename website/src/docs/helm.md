@@ -105,6 +105,16 @@ Default `1`
 
 Number of controller pods. Leader election runs even with one replica because old and new pods can overlap during a rolling update. Only the leader reconciles Gateways. The Lease lives in the release namespace and takes the GatewayClass name. Use [`cloudflared.replicas`](#cloudflared.replicas) to scale tunnel connections.
 
+<a id="logLevel"></a>
+
+### `logLevel`
+
+Default `info`
+
+Sets the controller’s minimum log level. Use `info` for changes to tunnels and DNS records, `warn` for warnings such as conflicts, or `error` for errors only. Choose `debug` to include reconciliation decisions and timing.
+
+To [trace a cutover](/docs/operations/#cutover-404), add `--set logLevel=debug` to your usual Helm upgrade command. Keep the logs private and return to `info` when you’re done. Connector logs have a separate setting, [`cloudflared.run.logLevel`](#cloudflared.run.logLevel).
+
 <a id="podDisruptionBudget"></a>
 
 ### `podDisruptionBudget`
@@ -436,7 +446,19 @@ Requires post-quantum key agreement for QUIC and HTTP/2. With the pinned `cloudf
 
 **Before upgrading**, check that the connector pods can reach `api.cftunnel.com` over HTTPS on TCP port `443`. If you override the image, post-quantum key agreement over HTTP/2 needs version 2026.5.0 or later.
 
-For a temporary compatibility exception, `false` allows classical fallback while still preferring post-quantum key agreement. [Check connection failures and verify each connector rollout](/docs/operations/#post-quantum) when changing this setting in either direction. Helm’s `--wait` can finish while old connector pods are still serving traffic.
+The operator sets this for every Gateway in the release. The default, `true`, requires strict mode on every tunnel. Setting it to `false` lets connectors fall back to classical key agreement while still preferring post-quantum key agreement.
+
+A Gateway owner can require strict mode for their tunnel even when the operator allows fallback. Add this annotation to the Gateway’s metadata.
+
+```yaml #gateway-post-quantum Gateway metadata
+metadata:
+  annotations:
+    cf-gateway.dev/require-post-quantum: "true"
+```
+
+To inherit the operator’s setting, use `"false"` or remove the annotation. The controller rejects other values, including an empty string, with `InvalidParameters`. Routes share the Gateway’s tunnel. A route owner can [require a strict Gateway](/docs/post-quantum/#route) without changing its settings.
+
+This only controls the connection from `cloudflared` to Cloudflare. Visitor TLS and connections to origins are unchanged. [Verify the connector rollout](/docs/operations/#post-quantum) after changing either setting. Old pods can still serve traffic after Helm’s `--wait` finishes.
 
 <a id="cloudflared.run.edgeIPVersion"></a>
 

@@ -14,6 +14,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v7/dns"
 	"github.com/cloudflare/cloudflare-go/v7/option"
 	"github.com/cloudflare/cloudflare-go/v7/packages/pagination"
+	"github.com/go-logr/logr"
 )
 
 const automaticTTL = dns.TTL(1)
@@ -87,7 +88,10 @@ func (c *Client) DNSZones(rules []Rule) (configured, required []string) {
 	return configured, slices.Compact(required)
 }
 
-func (c *Client) syncDNS(ctx context.Context, uid, id string, desired map[dnsRecordKey]struct{}, history []string) ([]string, error) {
+func (c *Client) syncDNS(ctx context.Context, uid, id string, desired map[dnsRecordKey]struct{}, history []string, publish bool) ([]string, error) {
+	if id != "" {
+		ctx = logr.NewContext(ctx, logr.FromContextOrDiscard(ctx).WithValues("tunnelID", id))
+	}
 	marker := dnsMarker(uid)
 	target := id + ".cfargotunnel.com"
 	hosts := make(map[string][]string)
@@ -139,7 +143,11 @@ func (c *Client) syncDNS(ctx context.Context, uid, id string, desired map[dnsRec
 				problems = append(problems, publicError("more than one CNAME has the Gateway's ownership marker for "+host))
 				continue
 			}
+			if !publish {
+				continue
+			}
 			if record, found := owned[host]; found && dnsMatches(record, target) {
+				logr.FromContextOrDiscard(ctx).V(4).Info("DNS record unchanged", "hostname", host)
 				continue
 			}
 			if err := c.ensureDNS(ctx, dnsRecordKey{zoneID: zone, name: host}, target, marker); err != nil {
@@ -201,8 +209,12 @@ func (c *Client) ensureDNS(ctx context.Context, key dnsRecordKey, target, marker
 	if owned == nil {
 		body.Comment = cf.String(marker)
 		var status responseStatus
-		_, err := c.records.New(ctx, dns.RecordNewParams{ZoneID: cf.String(key.zoneID), Body: body}, option.WithMaxRetries(0), option.WithResponseBodyInto(&status))
-		return status.check("create CNAME", err)
+		_, err := c.records.New(withOperation(ctx, "create CNAME"), dns.RecordNewParams{ZoneID: cf.String(key.zoneID), Body: body}, option.WithMaxRetries(0), option.WithResponseBodyInto(&status))
+		if err := status.check("create CNAME", err); err != nil {
+			return err
+		}
+		logr.FromContextOrDiscard(ctx).Info("Created DNS record", "hostname", key.name)
+		return nil
 	}
 	if dnsMatches(*owned, target) {
 		return nil
@@ -220,8 +232,12 @@ func (c *Client) ensureDNS(ctx context.Context, key dnsRecordKey, target, marker
 	}
 
 	var status responseStatus
-	_, err = c.records.Edit(ctx, current.ID, dns.RecordEditParams{ZoneID: cf.String(key.zoneID), Body: body}, option.WithMaxRetries(0), option.WithResponseBodyInto(&status))
-	return status.check("edit CNAME", err)
+	_, err = c.records.Edit(withOperation(ctx, "edit CNAME"), current.ID, dns.RecordEditParams{ZoneID: cf.String(key.zoneID), Body: body}, option.WithMaxRetries(0), option.WithResponseBodyInto(&status))
+	if err := status.check("edit CNAME", err); err != nil {
+		return err
+	}
+	logr.FromContextOrDiscard(ctx).Info("Updated DNS record", "hostname", key.name)
+	return nil
 }
 
 func dnsMatches(record dns.RecordResponse, target string) bool {
@@ -234,18 +250,26 @@ func (c *Client) deleteDNS(ctx context.Context, zoneID string, record dns.Record
 		return err
 	}
 	var status responseStatus
-	_, err = c.records.Delete(ctx, current.ID, dns.RecordDeleteParams{ZoneID: cf.String(zoneID)}, option.WithMaxRetries(0), option.WithResponseBodyInto(&status))
+	_, err = c.records.Delete(withOperation(ctx, "delete CNAME"), current.ID, dns.RecordDeleteParams{ZoneID: cf.String(zoneID)}, option.WithMaxRetries(0), option.WithResponseBodyInto(&status))
 	if hasStatus(err, http.StatusNotFound) {
 		return nil
 	}
-	return status.check("delete CNAME", err)
+	if err := status.check("delete CNAME", err); err != nil {
+		return err
+	}
+	name := dnsName(current.Name)
+	if !validDNSName(strings.TrimPrefix(name, "*.")) {
+		name = "<invalid hostname>"
+	}
+	logr.FromContextOrDiscard(ctx).Info("Deleted DNS record", "hostname", name)
+	return nil
 }
 
 func (c *Client) readOwnedDNS(ctx context.Context, zoneID string, record dns.RecordResponse, marker string) (*dns.RecordResponse, error) {
 	if !identifier.MatchString(record.ID) {
 		return nil, publicError("Cloudflare returned an invalid DNS record ID")
 	}
-	current, err := c.records.Get(ctx, record.ID, dns.RecordGetParams{ZoneID: cf.String(zoneID)})
+	current, err := c.records.Get(withOperation(ctx, "get DNS record"), record.ID, dns.RecordGetParams{ZoneID: cf.String(zoneID)})
 	if hasStatus(err, http.StatusNotFound) {
 		return nil, nil
 	}
@@ -267,7 +291,7 @@ func (c *Client) readOwnedDNS(ctx context.Context, zoneID string, record dns.Rec
 func (c *Client) listDNS(ctx context.Context, params dns.RecordListParams) ([]dns.RecordResponse, error) {
 	records, err := listPages(func(page float64) (*pagination.V4PagePaginationArray[dns.RecordResponse], error) {
 		params.Page = cf.Float(page)
-		return c.records.List(ctx, params)
+		return c.records.List(withOperation(ctx, "list DNS records"), params)
 	})
 	if err != nil {
 		return nil, apiFailure("list DNS records", err)

@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -45,15 +45,16 @@ func Run(ctx context.Context) error {
 	}
 	restConfig, err := ctrl.GetConfig()
 	if err != nil {
-		return fmt.Errorf("failed to load Kubernetes configuration: %w", err)
+		return resourceError("load Kubernetes configuration", err)
 	}
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+		Logger: ctrl.LoggerFrom(ctx),
 		Scheme: s, LeaderElection: true, LeaderElectionNamespace: cfg.namespace, LeaderElectionID: cfg.class,
 		HealthProbeBindAddress: ":8081", Metrics: metrics.Options{BindAddress: ":8080"},
 		Cache: cfg.cacheOptions(),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create manager: %w", err)
+		return resourceError("create manager", err)
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return err
@@ -70,9 +71,9 @@ func Run(ctx context.Context) error {
 	}
 	r := &reconciler{Client: mgr.GetClient(), reader: mgr.GetAPIReader(), provider: provider, events: mgr.GetEventRecorder("cf-gateway"), config: cfg}
 	if err := r.watch(ctx, mgr); err != nil {
-		return fmt.Errorf("failed to register watches: %w", err)
+		return resourceError("register watches", err)
 	}
-	return mgr.Start(ctx)
+	return resourceError("run controller manager", mgr.Start(ctx))
 }
 
 func (cfg config) cacheOptions() cache.Options {
@@ -107,7 +108,7 @@ func (r *reconciler) watch(ctx context.Context, mgr ctrl.Manager) error {
 	parents := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request { return routeRequests(obj) })
 	connector := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []ctrl.Request {
 		ns, name, ok := strings.Cut(obj.GetAnnotations()[gatewayKey], "/")
-		if !ok {
+		if !ok || len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 			return nil
 		}
 		return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: ns, Name: name}}}
@@ -212,6 +213,9 @@ func parentKey(namespace string, ref v1.ParentReference) (client.ObjectKey, bool
 	}
 	if ref.Namespace != nil {
 		namespace = string(*ref.Namespace)
+	}
+	if len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(string(ref.Name))) != 0 {
+		return client.ObjectKey{}, false
 	}
 	return client.ObjectKey{Namespace: namespace, Name: string(ref.Name)}, true
 }

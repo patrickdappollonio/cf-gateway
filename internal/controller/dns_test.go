@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -123,12 +125,14 @@ func TestConnectorDuringDNSFailure(t *testing.T) {
 	j.requireNoError(j.r.Update(ctx, healthy))
 	published := false
 	pruned := false
+	var duringIngressSync func()
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "cfg-1234", Namespace: "connectors"}}
 	const original = `{"id":"abcd","name":"cfg-1234","config_src":"cloudflare"}`
 	tunnel := original
 	renamed := strings.Replace(original, "cfg-1234", "renamed", 1)
 	denied := "/configurations"
 	conflict := true
+	created := false
 	malformed := false
 	deleted := false
 	old := http.DefaultClient
@@ -160,6 +164,13 @@ func TestConnectorDuringDNSFailure(t *testing.T) {
 			result = `"sensitive"`
 		case strings.HasSuffix(path, "/configurations"):
 			if r.Method == http.MethodPut {
+				if duringIngressSync != nil {
+					j.get(d)
+					if !connectorReady(d) {
+						t.Fatal("expected a ready connector before ingress publication")
+					}
+					duringIngressSync()
+				}
 				var body struct {
 					Config struct {
 						Ingress []struct{ Hostname, Service string }
@@ -216,7 +227,9 @@ func TestConnectorDuringDNSFailure(t *testing.T) {
 			result = "[]"
 			if gw.DeletionTimestamp.IsZero() && r.Method == http.MethodGet && r.URL.Query().Get("comment.exact") != "" {
 				result = `[{"id":"stable","name":"healthy.example.com","type":"CNAME","content":"abcd.cfargotunnel.com","ttl":1,"proxied":true,"comment":"cf-gateway.dev/gateway-uid=1234"}]`
-			} else if r.URL.Query().Get("name.exact") == "healthy.example.com" || r.Method != http.MethodGet && conflict {
+			} else if r.Method == http.MethodPost && !conflict {
+				created = true
+			} else if r.URL.Query().Get("name.exact") == "healthy.example.com" || r.Method != http.MethodGet {
 				t.Fatal("unexpected DNS change during conflict")
 			} else if conflict && r.URL.Query().Get("name.exact") == journeyHost {
 				result = `[{"id":"foreign","name":"shop.example.com","type":"A"}]`
@@ -290,26 +303,111 @@ func TestConnectorDuringDNSFailure(t *testing.T) {
 	gateway.Annotations[historyKey] = `["old"]`
 	j.requireNoError(j.r.Update(ctx, gateway))
 	setZones(map[string]string{"example.com": "zone", "old.test": "old", "unused.test": "unused"})
+	var logs strings.Builder
+	ctx = logr.NewContextWithSlogLogger(ctx, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	checkDeferral := func(wantReason string) {
+		t.Helper()
+		defer logs.Reset()
+		found := false
+		for line := range strings.Lines(logs.String()) {
+			var entry map[string]any
+			j.requireNoError(json.Unmarshal([]byte(line), &entry))
+			if entry["msg"] != "Deferring new DNS publication" {
+				continue
+			}
+			found = true
+			if entry["level"] != "DEBUG" || entry["tunnelID"] != "abcd" || entry["reason"] != wantReason || entry["waitingForCA"] != false {
+				t.Errorf("incorrect DNS deferral fields for %q", wantReason)
+			}
+			ready, checked := entry["connectorReady"]
+			if checked != (wantReason == "connectorPending") || checked && ready != false {
+				t.Errorf("incorrect connector readiness for %q", wantReason)
+			}
+			if strings.Contains(line, "sensitive") || strings.Contains(line, journeyHost) {
+				t.Error("untrusted text in DNS deferral log")
+			}
+		}
+		if found != (wantReason != "") {
+			t.Fatalf("logged DNS deferral = %t, want reason %q", found, wantReason)
+		}
+	}
+	reconcileWithDebug := func(reason string) {
+		t.Helper()
+		result, err := j.r.Reconcile(ctx, req)
+		j.requireNoError(err)
+		if result.RequeueAfter <= 0 {
+			t.Fatalf("resync after %v", result.RequeueAfter)
+		}
+		checkDeferral(reason)
+	}
 	published = false
-	fail("existing A record conflicts")
+	conflict = false
+	reconcileWithDebug("connectorPending")
+	j.checkGateway(2, metav1.ConditionFalse, "Pending")
 	if !published {
-		t.Fatal("healthy upstream absent during conflict")
+		t.Fatal("healthy upstream absent while connector pending")
 	}
 	j.requireNoError(j.r.Get(ctx, j.gatewayKey, gateway))
 	if got := gateway.Annotations[historyKey]; !pruned || got != `["zone"]` {
-		t.Errorf("cleanup during conflict: deleted=%v history=%s", pruned, got)
+		t.Errorf("cleanup while pending: deleted=%v history=%s", pruned, got)
 	}
 	j.connectorVersions()
 	j.get(d)
-	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
+	d.Generation = 2
+	d.UID = "original"
+	j.requireNoError(j.r.Update(ctx, d))
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
 	j.requireNoError(j.r.Status().Update(ctx, d))
+	j.reconcile([]ctrl.Request{req}, j.gatewayKey)
+	j.checkGateway(2, metav1.ConditionFalse, "Pending")
+	d.Status.ObservedGeneration = d.Generation
+	j.requireNoError(j.r.Status().Update(ctx, d))
+	denied = "/token"
+	fail("get connector token")
+	checkDeferral("tokenUnavailable")
+	denied = ""
+	if created {
+		t.Fatal("created DNS before connector readiness was verified")
+	}
+	conflict = true
 	fail("existing A record conflicts")
 	conflict = false
-	published = false
+	j.get(gateway)
+	gateway.Annotations[historyKey] = `["old","zone"]`
+	j.requireNoError(j.r.Update(ctx, gateway))
+	pruned = false
+	duringIngressSync = func() {
+		d.Status.ReadyReplicas, d.Status.AvailableReplicas = 0, 0
+		j.requireNoError(j.r.Status().Update(ctx, d))
+	}
 	j.reconcile([]ctrl.Request{req}, j.gatewayKey)
+	if created || !pruned {
+		t.Fatalf("lost availability during ingress sync: DNS created=%t stale record removed=%t", created, pruned)
+	}
+	j.checkGateway(2, metav1.ConditionFalse, "Pending")
+	j.get(d)
+	d.Status.ReadyReplicas, d.Status.AvailableReplicas = 2, 2
+	j.requireNoError(j.r.Status().Update(ctx, d))
+	duringIngressSync = func() {
+		j.requireNoError(j.r.Delete(ctx, d))
+		d.UID, d.ResourceVersion = "replacement", ""
+		j.requireNoError(j.r.Create(ctx, d))
+	}
+	j.reconcile([]ctrl.Request{req}, j.gatewayKey)
+	j.get(d)
+	if d.UID != "replacement" || d.Generation != 2 || !connectorReady(d) {
+		t.Fatal("expected a ready replacement at the same generation")
+	}
+	if created {
+		t.Fatal("created DNS after connector replacement during ingress sync")
+	}
+	j.checkGateway(2, metav1.ConditionFalse, "Pending")
+	duringIngressSync = nil
+	published = false
+	reconcileWithDebug("")
 	j.checkGateway(2, metav1.ConditionTrue, "Programmed")
-	if !published {
-		t.Fatal("healthy upstream absent after recovery")
+	if !published || !created {
+		t.Fatalf("after recovery: upstream published=%t DNS created=%t", published, created)
 	}
 	j.checkProgrammedEvent()
 	gw := &v1.Gateway{}

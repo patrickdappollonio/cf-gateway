@@ -36,11 +36,12 @@ import (
 
 type watchProvider struct {
 	tunnels
-	blockedUID string
-	entered    chan struct{}
-	mu         sync.Mutex
-	rules      []cloudflare.Rule
-	calls      int
+	blockedUID   string
+	dnsPublished atomic.Bool
+	entered      chan struct{}
+	mu           sync.Mutex
+	rules        []cloudflare.Rule
+	calls        int
 }
 
 func (p *watchProvider) Ensure(ctx context.Context, uid, _ string) (string, string, error) {
@@ -57,7 +58,14 @@ func (p *watchProvider) PublishIngress(_ context.Context, _, _ string, rules []c
 	defer p.mu.Unlock()
 	p.rules = rules
 	p.calls++
-	return func(context.Context, []string) ([]string, error) { return nil, nil }, nil
+	return func(_ context.Context, _ []string, publish bool) ([]string, error) {
+		for _, rule := range rules {
+			if publish && !rule.DisableDNS && rule.Hostname != "" {
+				p.dnsPublished.Store(true)
+			}
+		}
+		return nil, nil
+	}, nil
 }
 
 func (p *watchProvider) snapshot() ([]cloudflare.Rule, int) {
@@ -304,6 +312,16 @@ func TestManagerWatchesWhileGatewayBlocked(t *testing.T) {
 	route.Spec.Hostnames[0] = "changed.example.com"
 	checkManagerError(t, c.Update(ctx, route))
 	checkRoute("ResolvedRefs", upstream)
+	if p.dnsPublished.Load() {
+		t.Fatal("DNS published before connector availability")
+	}
+	initial := &appsv1.Deployment{ObjectMeta: cfg.connectorMeta(gw)}
+	checkManagerError(t, c.Get(ctx, client.ObjectKeyFromObject(initial), initial))
+	initial.Status = appsv1.DeploymentStatus{ObservedGeneration: initial.Generation, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
+	checkManagerError(t, c.Status().Update(ctx, initial))
+	p.await(t, c, gw, "DNS publication from Deployment watch", func() bool {
+		return p.dnsPublished.Load() && meta.IsStatusConditionTrue(gw.Status.Conditions, "Programmed")
+	})
 
 	policy := tlsPolicyFor("payments", "billing")
 	create(policy)

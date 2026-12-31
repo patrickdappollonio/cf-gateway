@@ -64,7 +64,7 @@ func (c *compiler) compileTCP(route *gatewayv1.TCPRoute, httpRules []Rule, winne
 	key := objectKey(route)
 	statuses := make([]gatewayv1.RouteParentStatus, 0, len(parents))
 	for _, parent := range parents {
-		listeners, attachmentProblem := c.matchingListeners(parent, route.Namespace, tcpRouteKind)
+		listeners, attachmentProblem := c.matchingListeners(parent, route, tcpRouteKind)
 		if attachmentProblem != nil {
 			statuses = append(statuses, parentStatus(parent, route.Generation, attachmentProblem, diagnostics, nil))
 			continue

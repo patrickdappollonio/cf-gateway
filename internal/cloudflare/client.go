@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v7/packages/pagination"
 	"github.com/cloudflare/cloudflare-go/v7/shared"
 	"github.com/cloudflare/cloudflare-go/v7/zero_trust"
+	"github.com/go-logr/logr"
 )
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -61,6 +63,7 @@ func newClient(token, accountID string, zones map[string]string, options ...opti
 		option.WithEnvironmentProduction(),
 		option.WithAPIToken(token),
 		option.WithRequestTimeout(20 * time.Second),
+		option.WithMiddleware(logAttempt),
 	}, options...)
 	return &Client{
 		accountID: accountID,
@@ -68,6 +71,32 @@ func newClient(token, accountID string, zones map[string]string, options ...opti
 		tunnels:   zero_trust.NewTunnelCloudflaredService(options...),
 		records:   dns.NewRecordService(options...),
 	}, nil
+}
+
+func withOperation(ctx context.Context, operation string) context.Context {
+	log := logr.FromContextOrDiscard(ctx)
+	if !log.V(4).Enabled() {
+		return ctx
+	}
+	return logr.NewContext(ctx, log.WithValues("operation", operation))
+}
+
+func logAttempt(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	log := logr.FromContextOrDiscard(req.Context()).V(4)
+	if !log.Enabled() {
+		return next(req)
+	}
+	start := time.Now()
+	res, err := next(req)
+	elapsed := time.Since(start)
+	if count, parseErr := strconv.ParseUint(req.Header.Get("X-Stainless-Retry-Count"), 10, 32); parseErr == nil {
+		log = log.WithValues("retryCount", count)
+	}
+	if res != nil {
+		log = log.WithValues("status", res.StatusCode)
+	}
+	log.Info("Cloudflare API attempt", "method", req.Method, "duration", elapsed.String(), "transportError", err != nil)
+	return res, err
 }
 
 // AccountID identifies the account used for tunnel operations.
@@ -83,12 +112,13 @@ func (c *Client) Ensure(ctx context.Context, uid, recordedID string) (string, st
 	if err != nil {
 		return "", "", err
 	}
+	createdTunnel := false
 	if tunnel == nil {
 		var created struct {
 			responseStatus
 			Result *shared.CloudflareTunnel `json:"result"`
 		}
-		_, err = c.tunnels.New(ctx, zero_trust.TunnelCloudflaredNewParams{
+		_, err = c.tunnels.New(withOperation(ctx, "create tunnel"), zero_trust.TunnelCloudflaredNewParams{
 			AccountID: cf.String(c.accountID),
 			Name:      cf.String(name),
 			ConfigSrc: cf.F(zero_trust.TunnelCloudflaredNewParamsConfigSrcCloudflare),
@@ -102,13 +132,25 @@ func (c *Client) Ensure(ctx context.Context, uid, recordedID string) (string, st
 			if err != nil || tunnel == nil {
 				return "", "", errors.Join(createErr, err)
 			}
+		} else {
+			createdTunnel = true
 		}
 	}
 	if !matchesTunnel(tunnel, name) {
 		return "", "", publicError("Cloudflare tunnel does not match the Gateway's remotely managed tunnel")
 	}
 
-	token, err := c.tunnels.Token.Get(ctx, tunnel.ID, zero_trust.TunnelCloudflaredTokenGetParams{AccountID: cf.String(c.accountID)})
+	log := logr.FromContextOrDiscard(ctx).WithValues("tunnelID", tunnel.ID)
+	switch {
+	case createdTunnel:
+		log.Info("Created tunnel")
+	case recordedID != tunnel.ID:
+		log.V(4).Info("Reused tunnel")
+	default:
+		log.V(4).Info("Tunnel association unchanged")
+	}
+	ctx = logr.NewContext(ctx, log)
+	token, err := c.tunnels.Token.Get(withOperation(ctx, "get connector token"), tunnel.ID, zero_trust.TunnelCloudflaredTokenGetParams{AccountID: cf.String(c.accountID)})
 	if err != nil {
 		return tunnel.ID, "", apiFailure("get connector token", err)
 	}
@@ -119,7 +161,8 @@ func (c *Client) Ensure(ctx context.Context, uid, recordedID string) (string, st
 }
 
 // DNSPlan reconciles recorded zones and returns confirmed retirements even on partial failure.
-type DNSPlan func(ctx context.Context, history []string) (retired []string, err error)
+// With publish false, only stale records are removed and desired records stay untouched.
+type DNSPlan func(ctx context.Context, history []string, publish bool) (retired []string, err error)
 
 // PublishIngress returns a DNS plan only after verifying the tunnel and publishing its rules.
 func (c *Client) PublishIngress(ctx context.Context, uid, id string, rules []Rule) (DNSPlan, error) {
@@ -138,12 +181,13 @@ func (c *Client) PublishIngress(ctx context.Context, uid, id string, rules []Rul
 	if tunnel == nil {
 		return nil, publicError("Cloudflare tunnel is missing")
 	}
-	if err := c.syncIngress(ctx, id, config); err != nil {
+	log := logr.FromContextOrDiscard(ctx).WithValues("tunnelID", id)
+	if err := c.syncIngress(logr.NewContext(ctx, log), id, config); err != nil {
 		return nil, err
 	}
 
-	return func(ctx context.Context, history []string) ([]string, error) {
-		return c.syncDNS(ctx, uid, id, desiredDNS, history)
+	return func(ctx context.Context, history []string, publish bool) ([]string, error) {
+		return c.syncDNS(ctx, uid, id, desiredDNS, history, publish)
 	}, nil
 }
 
@@ -157,17 +201,24 @@ func (c *Client) Delete(ctx context.Context, uid, recordedID string, history []s
 	if err != nil {
 		return nil, err
 	}
-	retired, err := c.syncDNS(ctx, uid, "", nil, history)
+	if tunnel != nil {
+		ctx = logr.NewContext(ctx, logr.FromContextOrDiscard(ctx).WithValues("tunnelID", tunnel.ID))
+	}
+	retired, err := c.syncDNS(ctx, uid, "", nil, history, false)
 	if err != nil || tunnel == nil {
 		return retired, err
 	}
 
 	var deleted responseStatus
-	_, err = c.tunnels.Delete(ctx, tunnel.ID, zero_trust.TunnelCloudflaredDeleteParams{AccountID: cf.String(c.accountID)}, option.WithResponseBodyInto(&deleted))
+	_, err = c.tunnels.Delete(withOperation(ctx, "delete tunnel"), tunnel.ID, zero_trust.TunnelCloudflaredDeleteParams{AccountID: cf.String(c.accountID)}, option.WithResponseBodyInto(&deleted))
 	if hasStatus(err, http.StatusNotFound) {
 		return retired, nil
 	}
-	return retired, deleted.check("delete tunnel", err)
+	err = deleted.check("delete tunnel", err)
+	if err == nil {
+		logr.FromContextOrDiscard(ctx).Info("Deleted tunnel")
+	}
+	return retired, err
 }
 
 func tunnelName(uid string) (string, error) {
@@ -190,7 +241,7 @@ func (c *Client) getTunnel(ctx context.Context, name, id string) (*shared.Cloudf
 		responseStatus
 		Result *shared.CloudflareTunnel `json:"result"`
 	}
-	_, err := c.tunnels.Get(ctx, id, zero_trust.TunnelCloudflaredGetParams{AccountID: cf.String(c.accountID)}, option.WithResponseBodyInto(&response))
+	_, err := c.tunnels.Get(withOperation(ctx, "get tunnel"), id, zero_trust.TunnelCloudflaredGetParams{AccountID: cf.String(c.accountID)}, option.WithResponseBodyInto(&response))
 	if hasStatus(err, http.StatusNotFound) {
 		return nil, nil
 	}
@@ -224,7 +275,7 @@ func (c *Client) resolveTunnel(ctx context.Context, name, recordedID string) (*s
 
 func (c *Client) findTunnel(ctx context.Context, name string) (*shared.CloudflareTunnel, error) {
 	tunnels, err := listPages(func(page float64) (*pagination.V4PagePaginationArray[shared.CloudflareTunnel], error) {
-		return c.tunnels.List(ctx, zero_trust.TunnelCloudflaredListParams{
+		return c.tunnels.List(withOperation(ctx, "list tunnels"), zero_trust.TunnelCloudflaredListParams{
 			AccountID: cf.String(c.accountID),
 			Name:      cf.String(name),
 			IsDeleted: cf.Bool(false),

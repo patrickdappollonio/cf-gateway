@@ -3,9 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -178,6 +180,10 @@ func (r *reconciler) policyStatus(ctx context.Context, p *v1.BackendTLSPolicy, g
 	}
 	ancestors := p.Status.Ancestors
 	i, problem := gateway.PolicyAncestor(gw, p)
+	var previous []metav1.Condition
+	if i >= 0 {
+		previous = ancestors[i].Conditions
+	}
 	switch {
 	case i < 0 && len(desired) == 0:
 		return nil
@@ -204,5 +210,11 @@ func (r *reconciler) policyStatus(ctx context.Context, p *v1.BackendTLSPolicy, g
 	if err := r.checkGateway(ctx, gw); err != nil {
 		return err
 	}
-	return r.logObjectError(ctx, "update status", p, r.Status().Update(ctx, p))
+	if err := r.Status().Update(ctx, p); err != nil {
+		return r.logObjectError(ctx, "update status", p, err)
+	}
+	if c := meta.FindStatusCondition(desired, "Accepted"); c != nil && c.Reason == string(v1.PolicyReasonConflicted) && conditionChanged(previous, *c) {
+		slog.New(logr.ToSlogHandler(ctrl.LoggerFrom(ctx))).Warn("BackendTLSPolicy conflict", "policy", client.ObjectKeyFromObject(p).String(), "reason", c.Reason)
+	}
+	return nil
 }

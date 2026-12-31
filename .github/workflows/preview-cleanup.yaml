@@ -1,7 +1,7 @@
 name: Delete website preview
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 concurrency:
@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      deployments: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -39,15 +39,3 @@ jobs:
             exit 0
           fi
           exit "$status"
-
-      - name: Mark preview deployments inactive
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        run: |
-          set -o pipefail
-          gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/deployments" \
-            -f environment=Preview -f ref="$HEAD_REF" --jq '.[].id' |
-            while read -r id; do
-              gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive --silent
-            done

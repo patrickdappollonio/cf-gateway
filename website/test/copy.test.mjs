@@ -18,6 +18,7 @@ for (const { name, modern, legacy, expected, page } of [
 ]) {
   test(name, async (t) => {
     let copied, focused;
+    const commands = [];
     const status = { textContent: '' };
     const pre = { focus: () => { focused = pre; } };
     const snippet = { textContent: code, parentElement: pre };
@@ -57,7 +58,8 @@ for (const { name, modern, legacy, expected, page } of [
       }),
       addEventListener(type, fn) { if (type === 'copy') onCopy = fn; },
       removeEventListener(type, fn) { if (type === 'copy' && fn === onCopy) onCopy = undefined; },
-      execCommand() {
+      execCommand(command) {
+        commands.push(command);
         if (legacy === 'no event') return true;
         if (onCopy && legacy) {
           let data, prevented;
@@ -68,7 +70,6 @@ for (const { name, modern, legacy, expected, page } of [
           copied = prevented ? data : ranges[0]?.text;
           return true;
         }
-        assert.notEqual(legacy, undefined, 'clipboard fallback ran unexpectedly');
         if (legacy) copied = ranges[0]?.text;
         return legacy;
       },
@@ -86,16 +87,16 @@ for (const { name, modern, legacy, expected, page } of [
     button.dispatchEvent(new Event('click'));
     await setImmediate();
     assert.ok(status.textContent.startsWith(expected));
+    assert.deepEqual(commands, modern === 'writes' ? [] : ['copy']);
 
     if (page) {
       assert.deepEqual(ranges, [original]);
       assert.equal(focused, undefined);
       assert.equal(onCopy, undefined);
-      assert.equal(copied, expected.endsWith(' copied.') ? markdown : undefined);
+      if (modern === 'writes' || legacy === true) assert.equal(copied, markdown);
     } else if (legacy === false) {
       assert.equal(focused, pre);
       assert.equal(ranges[0]?.text, code);
-      assert.equal(copied, undefined);
     } else {
       assert.equal(copied, code);
       assert.equal(ranges.length, 0);

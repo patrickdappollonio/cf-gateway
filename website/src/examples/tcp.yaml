@@ -27,27 +27,28 @@ spec:
           type: RuntimeDefault
       containers:
         - name: echo
-          image: python:3.13-alpine
+          image: node:22-alpine
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-          command: ["python", "-B", "-c"]
+          command: ["node", "-e"]
           args:
             - |
-              import socketserver
-              class Echo(socketserver.StreamRequestHandler):
-                  timeout = 3
-                  def handle(self):
-                      try:
-                          line = self.rfile.readline(256)
-                          if line.endswith(b"\n"):
-                              self.wfile.write(line)
-                      except OSError:
-                          pass
-              with socketserver.TCPServer(("0.0.0.0", 9000), Echo) as server:
-                  server.serve_forever()
+              const net = require('node:net');
+              net.createServer(socket => {
+                socket.setTimeout(3000, () => socket.destroy());
+                socket.on('error', () => socket.destroy());
+                let line = Buffer.alloc(0);
+                socket.on('data', chunk => {
+                  line = Buffer.concat([line, chunk.subarray(0, 256 - line.length)]);
+                  const end = line.indexOf('\n');
+                  if (end < 0 && line.length < 256) return;
+                  socket.pause();
+                  socket.end(end < 0 ? undefined : line.subarray(0, end + 1));
+                });
+              }).listen(9000, '0.0.0.0');
           ports:
             - containerPort: 9000
           readinessProbe:

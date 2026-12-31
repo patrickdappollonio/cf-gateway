@@ -28,7 +28,7 @@ cloudflare:
     example.com: "YOUR_ZONE_ID"
 ```
 
-Choose a [release tag](https://github.com/patrickdappollonio/cf-gateway/tags) and set `CF_GATEWAY_VERSION` to its version without the leading `v`.
+Set `CF_GATEWAY_VERSION` to a stable tag from [GitHub Releases](https://github.com/patrickdappollonio/cf-gateway/releases) without the leading `v`.
 
 ```sh
 helm upgrade --install cf-gateway oci://ghcr.io/patrickdappollonio/charts/cf-gateway \

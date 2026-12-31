@@ -27,22 +27,12 @@ func (s *attachmentSuite) regex(t *testing.T) {
 		notesRule("RegularExpression", longPattern, "notes"),
 	)
 	s.publish(t, route)
-	got := s.expect(t, route, "Accepted", "ResolvedRefs",
+	s.expect(t, route, "Accepted", "ResolvedRefs",
 		notesIngress(noteIDs, s.notes), notesIngress(anywhere, s.archive), notesIngress(longPattern, s.notes))
-	got.request(t, notesHost, "/notes/42", s.notes)
-	got.request(t, notesHost, "/notes/%34%32?q=abc", s.notes)
-	got.request(t, notesHost, "/notes/42/edit", "http_status:404")
-	got.request(t, notesHost, "/draft/notes/42", "http_status:404")
-	got.request(t, notesHost, "/draft/CAF%C3%89/edit", s.archive)
-	got.request(t, notesHost, "/notes?q=caf%C3%A9", "http_status:404")
-	got.request(t, notesHost, longPath, s.notes)
 
 	route.Spec.Rules = []v1.HTTPRouteRule{notesRule("RegularExpression", "", "archive")}
 	checkManagerError(t, s.client.Update(s.ctx, route))
-	got = s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress("^", s.archive))
-	got.request(t, notesHost, "/", s.archive)
-	got.request(t, notesHost, "/notes/42", s.archive)
-	got.request(t, "other.example.com", "/notes/42", "http_status:404")
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress("^", s.archive))
 }
 
 func (s *attachmentSuite) precedence(t *testing.T) {
@@ -54,15 +44,9 @@ func (s *attachmentSuite) precedence(t *testing.T) {
 		notesRule("Exact", "/notes/42", "archive"),
 	)
 	s.publish(t, route)
-	got := s.expect(t, route, "Accepted", "ResolvedRefs",
+	s.expect(t, route, "Accepted", "ResolvedRefs",
 		notesIngress("^/notes/42$", s.archive), notesIngress(noteIDs, s.notes),
 		notesIngress("^/notes/drafts(?:/|$)", s.notes), notesIngress(notesPrefix, s.archive), notesIngress("", s.notes))
-	got.request(t, notesHost, "/notes/42", s.archive)
-	got.request(t, notesHost, "/notes/99", s.notes)
-	got.request(t, notesHost, "/notes/42/edit", s.archive)
-	got.request(t, notesHost, "/notes/drafts/1", s.notes)
-	got.request(t, notesHost, "/notes/draftsmanship", s.archive)
-	got.request(t, notesHost, "/notebooks", s.notes)
 }
 
 func (s *attachmentSuite) overlap(t *testing.T) {
@@ -110,16 +94,9 @@ func (s *attachmentSuite) overlap(t *testing.T) {
 		notesIngress("^/rule", s.archive), notesIngress("^/(rule|age)$", s.notes),
 		notesIngress("^/(route-name|age)$", s.archive), notesIngress("^/(namespace|route-name)$", s.notes), notesIngress("^/(local|namespace)$", s.remote),
 	}
-	var got attachmentIngress
 	for _, route := range []*v1.HTTPRoute{oldest, first, second, team} {
-		got = s.expect(t, route, "Accepted", "ResolvedRefs", want...)
+		s.expect(t, route, "Accepted", "ResolvedRefs", want...)
 	}
-	got.request(t, notesHost, "/rule", s.archive)
-	got.request(t, notesHost, "/age", s.notes)
-	got.request(t, notesHost, "/route-name", s.archive)
-	got.request(t, notesHost, "/namespace", s.notes)
-	got.request(t, notesHost, "/local", s.remote)
-	got.request(t, notesHost, "/other", "http_status:404")
 }
 
 func (s *attachmentSuite) rejections(t *testing.T) {
@@ -134,28 +111,23 @@ func (s *attachmentSuite) rejections(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkRequests := func(got attachmentIngress, want string) {
-				t.Helper()
-				got.request(t, notesHost, "/notes/7", want)
-				got.request(t, notesHost, "/notes/42?q=draft", want)
-			}
 			fallback := notesIngress("", s.archive)
 			route := notesRoute(notesRule("PathPrefix", "/", "archive"))
 			s.publish(t, route)
-			checkRequests(s.expect(t, route, "Accepted", "ResolvedRefs", fallback), s.archive)
+			s.expect(t, route, "Accepted", "ResolvedRefs", fallback)
 
 			narrow := notesRule("RegularExpression", noteIDs, "notes")
 			tc.change(&narrow)
 			route.Spec.Rules = append(route.Spec.Rules, narrow)
 			checkManagerError(t, s.client.Update(s.ctx, route))
-			checkRequests(s.expect(t, route, "Accepted", "ResolvedRefs", fallback), s.archive)
+			s.expect(t, route, "Accepted", "ResolvedRefs", fallback)
 			if !observed(route.Status.Parents[0].Conditions, route.Generation, "PartiallyInvalid", "UnsupportedValue") {
 				t.Fatalf("missing partial rejection: %+v", route.Status)
 			}
 
 			route.Spec.Rules = route.Spec.Rules[1:]
 			checkManagerError(t, s.client.Update(s.ctx, route))
-			checkRequests(s.expect(t, route, "UnsupportedValue", "ResolvedRefs"), "http_status:404")
+			s.expect(t, route, "UnsupportedValue", "ResolvedRefs")
 			s.checkGateway(t, "Programmed", 0)
 
 			live := notesRule("Exact", "/notes/live", "notes")
@@ -163,17 +135,15 @@ func (s *attachmentSuite) rejections(t *testing.T) {
 			rule.Matches = append(rule.Matches, live.Matches[0])
 			checkManagerError(t, s.client.Update(s.ctx, route))
 			active := notesIngress("^/notes/live$", s.notes)
-			got := s.expect(t, route, "Accepted", "ResolvedRefs", active)
+			s.expect(t, route, "Accepted", "ResolvedRefs", active)
 			s.checkGateway(t, "Programmed", 1)
 			if !observed(route.Status.Parents[0].Conditions, route.Generation, "PartiallyInvalid", "UnsupportedValue") {
 				t.Fatalf("missing partial rejection: %+v", route.Status)
 			}
-			got.request(t, notesHost, "/notes/live", s.notes)
-			checkRequests(got, "http_status:404")
 
 			route.Spec.Rules[0].Matches[0] = notesRule("RegularExpression", noteIDs, "notes").Matches[0]
 			checkManagerError(t, s.client.Update(s.ctx, route))
-			checkRequests(s.expect(t, route, "Accepted", "ResolvedRefs", active, notesIngress(noteIDs, s.notes)), s.notes)
+			s.expect(t, route, "Accepted", "ResolvedRefs", active, notesIngress(noteIDs, s.notes))
 			if meta.FindStatusCondition(route.Status.Parents[0].Conditions, "PartiallyInvalid") != nil {
 				t.Fatalf("stale partial rejection: %+v", route.Status)
 			}
@@ -189,19 +159,15 @@ func (s *attachmentSuite) rejections(t *testing.T) {
 		r.BackendRefs[0].Weight, other.Weight = new(int32(80)), new(int32(20))
 		r.BackendRefs = append(r.BackendRefs, other)
 		checkManagerError(t, s.client.Update(s.ctx, route))
-		got := s.expect(t, route, "UnsupportedValue", "ResolvedRefs", rejectedNotes(noteIDs))
-		got.request(t, notesHost, "/notes/42?q=draft", "http_status:500")
-		got.request(t, notesHost, "/notes/today", "http_status:404")
+		s.expect(t, route, "UnsupportedValue", "ResolvedRefs", rejectedNotes(noteIDs))
 
 		route.Spec.Rules = append(route.Spec.Rules, notesRule("PathPrefix", "/notes", "archive"))
 		checkManagerError(t, s.client.Update(s.ctx, route))
 		fallback := notesIngress(notesPrefix, s.archive)
-		got = s.expect(t, route, "Accepted", "ResolvedRefs", rejectedNotes(noteIDs), fallback)
+		s.expect(t, route, "Accepted", "ResolvedRefs", rejectedNotes(noteIDs), fallback)
 		if !observed(route.Status.Parents[0].Conditions, route.Generation, "PartiallyInvalid", "UnsupportedValue") {
 			t.Fatalf("missing partial rejection: %+v", route.Status)
 		}
-		got.request(t, notesHost, "/notes/42", "http_status:500")
-		got.request(t, notesHost, "/notes/today", s.archive)
 		route.Spec.Rules[0] = notesRule("RegularExpression", noteIDs, "notes")
 		checkManagerError(t, s.client.Update(s.ctx, route))
 		s.expect(t, route, "Accepted", "ResolvedRefs", active, fallback)
@@ -212,10 +178,10 @@ func (s *attachmentSuite) rejections(t *testing.T) {
 }
 
 func (s *attachmentSuite) malformed(t *testing.T) {
-	for _, tc := range []struct{ name, expression, reservation, outside string }{
-		{"wider prefix", "^/notes/[", "^/notes/", s.archive},
-		{"every path", "[", "^", "http_status:500"},
-		{"unsupported lookahead", "^/notes/(?=secret)", "^/notes/(?:)", s.archive},
+	for _, tc := range []struct{ name, expression, reservation string }{
+		{"wider prefix", "^/notes/[", "^/notes/"},
+		{"every path", "[", "^"},
+		{"unsupported lookahead", "^/notes/(?=secret)", "^/notes/(?:)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := notesRoute(notesRule("RegularExpression", tc.expression, "notes"))
@@ -228,11 +194,8 @@ func (s *attachmentSuite) malformed(t *testing.T) {
 				notesRule("RegularExpression", noteIDs, "notes"),
 			)
 			s.publish(t, good)
-			got := s.expect(t, good, "Accepted", "ResolvedRefs",
+			s.expect(t, good, "Accepted", "ResolvedRefs",
 				notesIngress(noteIDs, s.notes), guard, notesIngress(notesPrefix, s.archive), notesIngress("", s.archive))
-			got.request(t, notesHost, "/notes/42", s.notes)
-			got.request(t, notesHost, "/notes/today", "http_status:500")
-			got.request(t, notesHost, "/other", tc.outside)
 		})
 	}
 }

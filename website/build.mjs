@@ -112,6 +112,10 @@ const digest = (contents) => createHash('sha256').update(contents).digest('hex')
 
 export async function build(out = resolve(website, 'dist'), base = process.env.SITE_ORIGIN ?? production) {
   const origin = siteOrigin(base);
+  const chartVersion = process.env.CF_GATEWAY_VERSION;
+  if (chartVersion !== undefined && (chartVersion.length > 128 || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(chartVersion))) {
+    throw new Error('CF_GATEWAY_VERSION must be a stable X.Y.Z version of at most 128 characters');
+  }
   const output = resolve(out);
   await mkdir(output, { recursive: true });
   if (!(await lstat(output)).isDirectory()) throw new Error('Expected an output directory');
@@ -147,7 +151,11 @@ export async function build(out = resolve(website, 'dist'), base = process.env.S
     'tcp-example': example('tcp-example', 'tcp.yaml', await read('examples/tcp.yaml')),
   };
   for (const file of ['credentials', 'crds', 'oci-install', 'diagnose', 'remove', 'uninstall', 'apply']) {
-    examples[file] = example(`cmd-${file}`, `${file}.sh`, await read(`examples/${file}.sh`), 'sh');
+    let code = await read(`examples/${file}.sh`);
+    if (file === 'oci-install' && chartVersion) {
+      code = code.replace(/"\$\{CF_GATEWAY_VERSION:\?[^}]+\}"/, chartVersion);
+    }
+    examples[file] = example(`cmd-${file}`, `${file}.sh`, code, 'sh');
   }
   for (const [id, file] of Object.entries({
     'externalname-service': 'external-web.yaml',

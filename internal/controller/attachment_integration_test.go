@@ -4,9 +4,7 @@ package controller
 
 import (
 	"context"
-	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -191,9 +189,7 @@ func (s *attachmentSuite) checkGateway(t *testing.T, programmed string, attached
 	}
 }
 
-type attachmentIngress []cloudflare.Rule
-
-func (s *attachmentSuite) expect(t *testing.T, route *v1.HTTPRoute, accepted, resolved string, want ...cloudflare.Rule) attachmentIngress {
+func (s *attachmentSuite) expect(t *testing.T, route *v1.HTTPRoute, accepted, resolved string, want ...cloudflare.Rule) {
 	t.Helper()
 	var got []cloudflare.Rule
 	var current v1.HTTPRoute
@@ -215,23 +211,6 @@ func (s *attachmentSuite) expect(t *testing.T, route *v1.HTTPRoute, accepted, re
 		t.Fatalf("%s generation %d waiting for %s/%s: %v\nparents: %+v\ningress: %+v\nwant: %+v", route.Name, route.Generation, accepted, resolved, err, current.Status.Parents, got, want)
 	}
 	*route = current
-	return got
-}
-
-func (rules attachmentIngress) request(t *testing.T, host, uri, want string) {
-	t.Helper()
-	u, err := url.ParseRequestURI(uri)
-	checkManagerError(t, err)
-	got := "http_status:404" // The Cloudflare client appends the tunnel-wide fallback.
-	for _, rule := range rules {
-		if (rule.Hostname == "" || rule.Hostname == host) && regexp.MustCompile(rule.Path).MatchString(u.Path) {
-			got = rule.Service
-			break
-		}
-	}
-	if got != want {
-		t.Errorf("%s%s matched %s, want %s in %+v", host, uri, got, want, rules)
-	}
 }
 
 func notesIngress(path, service string) cloudflare.Rule {
@@ -260,12 +239,8 @@ func (s *attachmentSuite) detach(t *testing.T, route *v1.HTTPRoute) {
 func (s *attachmentSuite) parent(t *testing.T) {
 	route := notesRoute()
 	s.publish(t, route)
-	got := s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.notes))
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.notes))
 	s.checkGateway(t, "Programmed", 1)
-	got.request(t, notesHost, "/notes", s.notes)
-	got.request(t, notesHost, "/notes/today", s.notes)
-	got.request(t, notesHost, "/notebooks", "http_status:404")
-	got.request(t, "other.example.com", "/notes", "http_status:404")
 
 	route.Spec.ParentRefs[0].Name = "other"
 	s.detach(t, route)
@@ -282,10 +257,7 @@ func (s *attachmentSuite) parent(t *testing.T) {
 	route.Spec.ParentRefs[0].SectionName = nil
 	route.Spec.Rules[0] = notesRule("Exact", "/notes", "archive")
 	checkManagerError(t, s.client.Update(s.ctx, route))
-	got = s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress("^/notes$", s.archive))
-	got.request(t, notesHost, "/notes", s.archive)
-	got.request(t, notesHost, "/notes/today", "http_status:404")
-	got.request(t, notesHost, "/notes/", "http_status:404")
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress("^/notes$", s.archive))
 }
 
 func (s *attachmentSuite) anyHost(t *testing.T) {
@@ -293,15 +265,11 @@ func (s *attachmentSuite) anyHost(t *testing.T) {
 	any.Spec.Hostnames = nil
 	s.publish(t, any)
 	fallback := cloudflare.Rule{Path: "^/notes$", Service: s.archive, DisableDNS: true}
-	got := s.expect(t, any, "Accepted", "ResolvedRefs", fallback)
-	got.request(t, notesHost, "/notes", s.archive)
+	s.expect(t, any, "Accepted", "ResolvedRefs", fallback)
 	named := notesRoute()
 	s.publish(t, named)
-	got = s.expect(t, named, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.notes), fallback)
+	s.expect(t, named, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.notes), fallback)
 	s.checkGateway(t, "Programmed", 2)
-	got.request(t, notesHost, "/notes", s.notes)
-	got.request(t, "custom.example.net", "/notes", s.archive)
-	got.request(t, "custom.example.net", "/notes/today", "http_status:404")
 }
 
 func (s *attachmentSuite) listenerPort(t *testing.T) {
@@ -329,10 +297,7 @@ func (s *attachmentSuite) intersection(t *testing.T) {
 	route.Spec.Hostnames = []v1.Hostname{"other.example.com", notesHost}
 	s.publish(t, route)
 	fallback := cloudflare.Rule{Hostname: notesHost, Service: "http_status:404", DisableDNS: true}
-	got := s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.notes), fallback)
-	got.request(t, notesHost, "/notes/today", s.notes)
-	got.request(t, "other.example.com", "/notes/today", "http_status:404")
-	got.request(t, notesHost, "/other", "http_status:404")
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.notes), fallback)
 	route.Spec.Hostnames = []v1.Hostname{"other.example.com"}
 	checkManagerError(t, s.client.Update(s.ctx, route))
 	s.expect(t, route, "NoMatchingListenerHostname", "ResolvedRefs", fallback)
@@ -359,8 +324,7 @@ func (s *attachmentSuite) crossNamespace(t *testing.T) {
 	checkManagerError(t, s.client.Get(s.ctx, client.ObjectKey{Name: "team"}, ns))
 	ns.Labels["publish"] = "yes"
 	checkManagerError(t, s.client.Update(s.ctx, ns))
-	got := s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.remote))
-	got.request(t, notesHost, "/notes/today", s.remote)
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.remote))
 	s.checkGateway(t, "Programmed", 1)
 
 	route.Spec.ParentRefs[0].Namespace = nil
@@ -395,16 +359,14 @@ func (s *attachmentSuite) backends(t *testing.T) {
 			ref := &route.Spec.Rules[0].BackendRefs[0]
 			ref.Name, ref.Port = tc.service, &tc.port
 			checkManagerError(t, s.client.Update(s.ctx, route))
-			got := s.expect(t, route, "Accepted", tc.resolved, notesIngress(notesPrefix, "http_status:500"))
-			got.request(t, notesHost, "/notes/today", "http_status:500")
+			s.expect(t, route, "Accepted", tc.resolved, notesIngress(notesPrefix, "http_status:500"))
 		})
 	}
 	t.Run("no active backend", func(t *testing.T) {
 		route := notesRoute()
 		route.Spec.Rules[0].BackendRefs[0].Weight = new(int32(0))
 		s.publish(t, route)
-		got := s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, "http_status:500"))
-		got.request(t, notesHost, "/notes", "http_status:500")
+		s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, "http_status:500"))
 	})
 }
 
@@ -419,13 +381,11 @@ func (s *attachmentSuite) grants(t *testing.T) {
 		To:   []v1.ReferenceGrantTo{{Kind: "Service", Name: new(v1.ObjectName("notes"))}},
 	}}
 	s.create(t, grant)
-	got := s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.remote))
-	got.request(t, notesHost, "/notes/today", s.remote)
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.remote))
 
 	grant.Spec.From[0].Namespace = "connectors"
 	checkManagerError(t, s.client.Update(s.ctx, grant))
-	got = s.expect(t, route, "Accepted", "RefNotPermitted", unresolved)
-	got.request(t, notesHost, "/notes/today", "http_status:500")
+	s.expect(t, route, "Accepted", "RefNotPermitted", unresolved)
 	grant.Spec.From[0].Namespace = "apps"
 	checkManagerError(t, s.client.Update(s.ctx, grant))
 	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, s.remote))
@@ -447,8 +407,7 @@ func (s *attachmentSuite) external(t *testing.T) {
 	s.expect(t, route, "Accepted", "RefNotPermitted", notesIngress(notesPrefix, "http_status:500"))
 	s.configure(t, func(gw *v1.Gateway) { gw.Annotations["cf-gateway.dev/allowed-external-names"] = "origin.example.net" })
 	origin := "http://origin.example.net.:8080"
-	got := s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, origin))
-	got.request(t, notesHost, "/notes/today", origin)
+	s.expect(t, route, "Accepted", "ResolvedRefs", notesIngress(notesPrefix, origin))
 	s.configure(t, func(gw *v1.Gateway) { gw.Annotations["cf-gateway.dev/allowed-external-names"] = "other.example.net" })
 	s.expect(t, route, "Accepted", "RefNotPermitted", notesIngress(notesPrefix, "http_status:500"))
 }

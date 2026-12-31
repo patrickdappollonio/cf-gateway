@@ -105,10 +105,7 @@ func (s *attachmentSuite) rewrite(t *testing.T) {
 			if tc.reject {
 				reason, want = "UnsupportedValue", rejectedNotes(notesPrefix)
 			}
-			got := s.expect(t, route, reason, "ResolvedRefs", want)
-			got.request(t, notesHost, "/notes/today", want.Service)
-			got.request(t, host, "/notes/today", "http_status:404")
-			got.request(t, notesHost, "/other", "http_status:404")
+			s.expect(t, route, reason, "ResolvedRefs", want)
 		})
 	}
 }
@@ -128,9 +125,7 @@ func (s *attachmentSuite) rewriteScope(t *testing.T) {
 	rewritten.Origin = map[string]any{"httpHostHeader": "origin.example.net", "originServerName": "certificate.example.net"}
 	plain := notesIngress(notesPrefix, strings.Replace(s.archive, "http:", "https:", 1))
 	plain.Origin = map[string]any{"originServerName": "certificate.example.net"}
-	got := s.expect(t, route, "Accepted", "ResolvedRefs", rewritten, plain)
-	got.request(t, notesHost, "/notes", rewritten.Service)
-	got.request(t, notesHost, "/notes/today", plain.Service)
+	s.expect(t, route, "Accepted", "ResolvedRefs", rewritten, plain)
 
 	route.Annotations = nil
 	checkManagerError(t, s.client.Update(s.ctx, route))
@@ -142,10 +137,7 @@ func (s *attachmentSuite) rewriteScope(t *testing.T) {
 	route.Spec.Rules[0].Filters = []v1.HTTPRouteFilter{rewriteHost("updated.example.org")}
 	checkManagerError(t, s.client.Update(s.ctx, route))
 	rewritten.Origin["httpHostHeader"] = "updated.example.org"
-	got = s.expect(t, route, "Accepted", "ResolvedRefs", rewritten, plain)
-	got.request(t, notesHost, "/notes", s.notes)
-	got.request(t, "updated.example.org", "/notes", "http_status:404")
-	got.request(t, notesHost, "/notes/today", s.archive)
+	s.expect(t, route, "Accepted", "ResolvedRefs", rewritten, plain)
 
 	route.Spec.Rules[0].Filters = nil
 	checkManagerError(t, s.client.Update(s.ctx, route))

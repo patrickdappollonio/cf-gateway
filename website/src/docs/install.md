@@ -142,7 +142,7 @@ Save the example below as `values-private.yaml` and fill in both IDs. Under `zon
 
 ## Install with Helm
 
-Helm pulls the chart from the GitHub Container Registry. Choose a [release tag](https://github.com/patrickdappollonio/cf-gateway/tags) and set `CF_GATEWAY_VERSION` to its version without the leading `v`. Run Helm from the directory where you saved `values-private.yaml`.
+Helm pulls the chart from the GitHub Container Registry. The chart version matches the [GitHub release](https://github.com/patrickdappollonio/cf-gateway/releases) tag without its leading `v`. Run Helm from the directory where you saved `values-private.yaml`.
 
 {{oci-install}}
 

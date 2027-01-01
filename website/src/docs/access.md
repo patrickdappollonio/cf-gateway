@@ -51,9 +51,9 @@ Click **Continue with Self-hosted and private**. Under **Destinations → Public
 
 Under **Access policies**, click **Create new policy**. In **Include**, choose **one** of these rules. If you add both, visitors can get in by matching either one.
 
-**Just you or a few guests.** Set **Selector** to **Emails**. Type your own sign-in address, such as `alex@example.com`, and press Enter. To invite friends, add each address to that same rule, pressing Enter after each one. Anyone on the list can sign in. Choose **Emails ending in** only if you want to allow a whole domain.
+**Just you or a few guests.** Set **Selector** to **Emails**. Type your own sign-in address, such as `patrick@example.com`, and press Enter. To invite friends, add each address to that same rule, pressing Enter after each one. Anyone on the list can sign in. Choose **Emails ending in** only if you want to allow a whole domain.
 
-![Guestbook visitors policy with alex@example.com in the Emails rule and Allow selected](/assets/cloudflare/access-policy.png)
+![Guestbook visitors policy with patrick@example.com in the Emails rule and Allow selected](/assets/cloudflare/access-policy.png)
 
 If your guests don’t have a login they can use, Cloudflare can [email them a one-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/). To add that option, go to **Zero Trust → Integrations → Identity providers → Add new identity provider → One-time PIN**.
 

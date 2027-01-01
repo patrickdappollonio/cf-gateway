@@ -438,9 +438,28 @@ code { font-family: var(--mono); font-size: .88em; overflow-wrap: anywhere; }
 .doc-definitions > div { display: grid; grid-template-columns: minmax(0, .72fr) minmax(0, 1fr); gap: .5rem 1.15rem; padding: .8rem 0; border-bottom: 1px solid var(--rule); }
 .doc-definitions dt { font-weight: 670; overflow-wrap: anywhere; }
 .doc-definitions dd { color: var(--muted); }
-.screenshot { display: block; width: fit-content; max-width: 100%; margin-block: 1.35rem; }
+.screenshot { position: relative; display: block; width: fit-content; max-width: 100%; margin-block: 1.35rem; }
 .screenshot img { display: block; height: auto; border: 1px solid var(--rule); }
 .screenshot:hover img { border-color: var(--rust); }
+.watermark {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  display: grid;
+  place-items: center;
+  opacity: .07;
+  pointer-events: none;
+}
+.watermark::after {
+  content: "cf-gateway.dev";
+  background: url("/assets/mark.png") left center / 1.49em no-repeat;
+  padding-left: 1.98em;
+  color: var(--ink);
+  font-size: 8.1cqw;
+  font-weight: 700;
+  letter-spacing: -.04em;
+  white-space: nowrap;
+}
 html:has(.viewer[open]) { overflow: hidden; }
 .viewer {
   --edge: 12px;
@@ -455,9 +474,9 @@ html:has(.viewer[open]) { overflow: hidden; }
   overflow: visible;
 }
 .viewer::backdrop { background: rgb(10 22 17 / 85%); }
+.viewer-frame { position: relative; transform-origin: top left; }
 .viewer img {
   display: block;
-  transform-origin: top left;
   --beside: calc(100vw - 2 * (var(--actions-width) + var(--clearance)));
   --below: calc((100dvh - 2 * (var(--actions-height) + var(--clearance))) * var(--image-ratio, 0));
   max-width: min(100vw - 2 * var(--edge), max(var(--beside), var(--below)));

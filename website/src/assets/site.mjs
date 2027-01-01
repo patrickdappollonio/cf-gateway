@@ -120,24 +120,25 @@ for (const button of document.querySelectorAll('[data-copy], [data-markdown]')) 
 const viewer = document.querySelector('.viewer');
 if (viewer?.showModal) {
   const image = new Image();
+  const frame = viewer.querySelector('.viewer-frame');
   const newTab = viewer.querySelector('a');
   let thumbnail;
   let animation;
   let closing;
 
   function zoom() {
-    if (image.hidden || !image.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (image.hidden || !frame.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const small = thumbnail.getBoundingClientRect();
-    const start = closing ? image.getBoundingClientRect() : small;
+    const start = closing ? frame.getBoundingClientRect() : small;
     animation?.cancel();
-    const full = image.getBoundingClientRect();
+    const full = frame.getBoundingClientRect();
     if (!small.width || !small.height || !full.width || !full.height) return;
     const frames = [start, closing ? small : full].map(rect => {
       const translate = `translate(${rect.left - full.left}px, ${rect.top - full.top}px)`;
       const scale = `scale(${rect.width / full.width}, ${rect.height / full.height})`;
       return { transform: `${translate} ${scale}` };
     });
-    return image.animate(frames, { duration: 200, easing: 'ease-in-out', fill: closing ? 'forwards' : 'none' });
+    return frame.animate(frames, { duration: 200, easing: 'ease-in-out', fill: closing ? 'forwards' : 'none' });
   }
 
   function dismiss() {
@@ -154,7 +155,6 @@ if (viewer?.showModal) {
     if (viewer.open && !closing) animation = zoom();
   });
   image.addEventListener('error', () => { image.hidden = false; });
-  viewer.append(image);
   viewer.querySelector('[data-close]').addEventListener('click', dismiss);
   viewer.addEventListener('cancel', event => {
     event.preventDefault();
@@ -172,6 +172,9 @@ if (viewer?.showModal) {
       animation?.cancel();
       closing = false;
       thumbnail = link.querySelector('img');
+      frame.replaceChildren(image);
+      const watermark = link.querySelector('.watermark');
+      if (watermark) frame.append(watermark.cloneNode());
       image.hidden = true;
       image.alt = thumbnail.alt;
       newTab.href = link.href;

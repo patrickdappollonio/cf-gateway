@@ -274,7 +274,8 @@ export function renderArticle({ blocks }, file, examples, layout, hasAsset, temp
       if (!alt.trim() || !/^\/assets\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp|gif|avif)$/i.test(url) || !hasAsset(url)) {
         throw new Error(`Invalid or missing image in ${file}: ${url}`);
       }
-      html.push(`<a class="screenshot" target="_blank" rel="noopener" href="${url}" aria-label="View image: ${escape(alt)}"><img src="${url}" alt="${escape(alt)}" loading="lazy"></a>`);
+      const watermark = url.startsWith('/assets/cloudflare/') ? '<span class="watermark" aria-hidden="true"></span>' : '';
+      html.push(`<a class="screenshot" target="_blank" rel="noopener" href="${url}" aria-label="View image: ${escape(alt)}"><img src="${url}" alt="${escape(alt)}" loading="lazy">${watermark}</a>`);
     } else if (example) {
       if (!Object.hasOwn(examples, example)) throw new Error(`Unknown example ${example}`);
       const shared = examples[example];

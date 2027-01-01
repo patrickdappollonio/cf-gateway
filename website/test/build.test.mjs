@@ -809,8 +809,9 @@ test('generated cards cannot be used as overrides before or after their article'
 
 test('standalone screenshots open the full image in a new tab and escape alt text', async (t) => {
   const { build, docs } = await editableSite(t);
-  await writeFile(join(docs, 'screen.md'), '# Screen\n\n![Route "A" & <B> id=main selected](/assets/mark.png)');
+  await writeFile(join(docs, 'screen.md'), '# Screen\n\n![Route "A" & <B> id=main selected](/assets/mark.png)\n\n![Token settings](/assets/cloudflare/token.png)');
   const page = await readFile(join(await build(), 'docs/screen/index.html'), 'utf8');
+  assert.match(page, /<img src="\/assets\/cloudflare\/token.png"[^>]*><span class="watermark" aria-hidden="true"><\/span>/);
   assert.match(page, /<a class="screenshot" target="_blank" rel="noopener" href="\/assets\/mark.png"[^>]*><img src="\/assets\/mark.png" alt="Route &quot;A&quot; &amp; &lt;B&gt; id=main selected"[^>]*><\/a>/);
 });
 

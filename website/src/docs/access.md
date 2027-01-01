@@ -35,7 +35,9 @@ In Cloudflare, select your domain and open **SSL/TLS → Edge Certificates**. Ch
 
 In the [Cloudflare dashboard](https://dash.cloudflare.com/), select the account that owns your domain. Go to **Zero Trust → Access controls → Applications** and click **Create new application**.
 
-![Create new application button next to Invite on the Applications page](/assets/cloudflare/access-create.png)
+The screenshots use sample values, so follow along with your own account and domain.
+
+![Create new application button above the list of applications in the Home Lab account](/assets/cloudflare/access-create.png)
 
 Choose **Self-hosted and private → Public DNS**. The [public hostname](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) lets people reach the sign-in page from their browser. **All authenticated users** is just Cloudflare’s example. You’ll choose who gets in next.
 
@@ -43,7 +45,7 @@ Choose **Self-hosted and private → Public DNS**. The [public hostname](https:/
 
 Click **Continue with Self-hosted and private**. Under **Destinations → Public hostnames**, enter `guestbook` for **Subdomain** and select `example.com` for **Domain**. Leave **Path** blank to protect the whole site.
 
-![Subdomain, Domain and optional Path fields under Public hostnames](/assets/cloudflare/access-destinations.png)
+![Public hostname set to guestbook.example.com with the Path field left blank](/assets/cloudflare/access-destinations.png)
 
 ### Choose who can sign in
 
@@ -51,13 +53,13 @@ Under **Access policies**, click **Create new policy**. In **Include**, choose *
 
 **Just you or a few guests.** Set **Selector** to **Emails**. Type your own sign-in address, such as `alex@example.com`, and press Enter. To invite friends, add each address to that same rule, pressing Enter after each one. Anyone on the list can sign in. Choose **Emails ending in** only if you want to allow a whole domain.
 
-![An Include rule with Emails selected and space to enter your sign-in address](/assets/cloudflare/access-policy.png)
+![Guestbook visitors policy with alex@example.com in the Emails rule and Allow selected](/assets/cloudflare/access-policy.png)
 
 If your guests don’t have a login they can use, Cloudflare can [email them a one-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/). To add that option, go to **Zero Trust → Integrations → Identity providers → Add new identity provider → One-time PIN**.
 
 **Everyone in your Cloudflare account.** Choose **Cloudflare Account Member** instead and select your account. Anyone who signs in through Cloudflare and belongs to that account can visit. Having a Cloudflare login alone won’t get someone in.
 
-![Cloudflare Account Member selected as the Include rule](/assets/cloudflare/access-account-member.png)
+![Cloudflare Account Member rule with the Home Lab account selected](/assets/cloudflare/access-account-member.png)
 
 If you don’t see **Cloudflare Account Member**, [add Cloudflare as a login method](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/). Go to **Zero Trust → Integrations → Identity providers → Add new identity provider**, choose **Cloudflare** and click **Save**. Then return to the policy.
 
@@ -80,17 +82,15 @@ You’ll need two values from the same Cloudflare account. The first identifies 
 
 Go to **Zero Trust → Settings** and find [Team domain](https://developers.cloudflare.com/cloudflare-one/faq/getting-started-faq/). Copy the name above **Full domain**. For `home-lab.cloudflareaccess.com`, use just `home-lab`.
 
-![Team name next to Edit, above the full domain. Both values are hidden.](/assets/cloudflare/access-team-domain.png)
+![Team name home-lab above the full domain home-lab.cloudflareaccess.com](/assets/cloudflare/access-team-domain.png)
 
 ### Application audience tag
 
 Return to **Access controls → Applications** and click the application name (`Guestbook`). Open **Additional settings → AUD tag**.
 
-![AUD tag selected at the right of the Additional settings panel](/assets/cloudflare/access-aud.png)
-
 Under [Application Audience (AUD) Tag](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/#get-your-aud-tag), click the copy icon beside **Token**. The application ID is a different value.
 
-![The copy icon to the right of the hidden audience tag in the Token field](/assets/cloudflare/access-aud-token.png)
+![Guestbook’s AUD tag under Additional settings, with the copy icon to the right of the Token value](/assets/cloudflare/access-aud.png)
 
 <a id="routes"></a>
 

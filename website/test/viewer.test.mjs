@@ -16,21 +16,26 @@ test('the viewer labels both icons and focuses Close', async () => {
 });
 
 test('screenshots open a dialog with close and backdrop dismissal, preserving modified clicks', async (t) => {
+  let watermark = { cloneNode: () => ({ className: 'watermark' }) };
   const link = Object.assign(new EventTarget(), {
     href: 'https://host/assets/route.png',
     querySelector: selector => selector === 'img' ? {
       alt: 'Route details',
       getBoundingClientRect: () => ({ left: 20, top: 45, width: 150, height: 75 }),
-    } : null,
+    } : selector === '.watermark' ? watermark : null,
     setAttribute(name, value) { this[name] = value; },
     focus() { document.activeElement = this; },
   });
   const close = new EventTarget();
   const newTab = {};
+  const frame = {
+    replaceChildren(image) { this.image = image; this.overlay = null; },
+    append(overlay) { this.overlay = overlay; },
+    getBoundingClientRect() { return this.image.getBoundingClientRect(); },
+  };
   const viewer = Object.assign(new EventTarget(), {
     open: false,
-    querySelector: selector => selector === '[data-close]' ? close : selector === 'a' ? newTab : null,
-    append(image) { this.image = image; },
+    querySelector: selector => selector === '[data-close]' ? close : selector === 'a' ? newTab : selector === '.viewer-frame' ? frame : null,
     showModal() {
       this.opener = document.activeElement;
       this.open = true;
@@ -66,17 +71,18 @@ test('screenshots open a dialog with close and backdrop dismissal, preserving mo
   assert.ok(event.defaultPrevented);
   assert.ok(viewer.open);
   assert.equal(viewer.opener, link);
-  assert.equal(viewer.image.src, link.href);
+  assert.equal(frame.overlay?.className, 'watermark');
+  assert.equal(frame.image.src, link.href);
   assert.equal(newTab.href, link.href);
-  assert.equal(viewer.image.alt, 'Route details');
+  assert.equal(frame.image.alt, 'Route details');
   for (const [naturalWidth, naturalHeight] of [[960, 527], [300, 600]]) {
-    Object.assign(viewer.image, { naturalWidth, naturalHeight });
-    viewer.image.dispatchEvent(new Event('load'));
-    assert.equal(viewer.image.style['--image-ratio'], String(naturalWidth / naturalHeight));
+    Object.assign(frame.image, { naturalWidth, naturalHeight });
+    frame.image.dispatchEvent(new Event('load'));
+    assert.equal(frame.image.style['--image-ratio'], String(naturalWidth / naturalHeight));
   }
 
   const imageClick = new Event('click', { bubbles: true });
-  Object.defineProperty(imageClick, 'target', { value: viewer.image });
+  Object.defineProperty(imageClick, 'target', { value: frame.image });
   viewer.dispatchEvent(imageClick);
   assert.ok(viewer.open);
   viewer.dispatchEvent(new Event('click'));
@@ -88,15 +94,17 @@ test('screenshots open a dialog with close and backdrop dismissal, preserving mo
   assert.equal(viewer.open, false);
 
   const animations = [];
-  viewer.image.animate = frames => {
+  frame.animate = frames => {
     const animation = { frames, cancel() {} };
     animations.push(animation);
     return animation;
   };
+  watermark = null;
   link.href = 'https://host/assets/other.png';
   link.dispatchEvent(new Event('click', { cancelable: true }));
   assert.equal(newTab.href, link.href);
-  viewer.image.dispatchEvent(new Event('load'));
+  frame.image.dispatchEvent(new Event('load'));
+  assert.equal(frame.overlay, null);
   assert.equal(animations.length, 1);
   assert.deepEqual(animations[0].frames, [
     { transform: 'translate(10px, 30px) scale(0.5, 0.5)' },
@@ -114,7 +122,7 @@ test('screenshots open a dialog with close and backdrop dismissal, preserving mo
 
   motion.matches = true;
   link.dispatchEvent(new Event('click', { cancelable: true }));
-  viewer.image.dispatchEvent(new Event('load'));
+  frame.image.dispatchEvent(new Event('load'));
   viewer.dispatchEvent(new Event('click'));
   assert.equal(viewer.open, false);
   assert.equal(animations.length, 2);

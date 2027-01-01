@@ -17,7 +17,7 @@ Want to share a site with just your team? Cloudflare Access asks visitors to sig
 - [Take the guestbook offline](#withdraw)
 - [Troubleshooting](#troubleshooting)
 
-We’ll use `guestbook.example.com` throughout. Replace it with your own hostname. Already have an HTTPRoute? Follow the first three sections, then jump to [Test sign-in](#verify).
+**Already have an HTTPRoute?** Use your own hostname wherever you see `guestbook.example.com`. Once you’ve added the annotation and applied your route, skip the example routes and [test sign-in](#verify).
 
 <a id="application"></a>
 
@@ -29,7 +29,9 @@ If you’re new to `cf-gateway`, follow [Install](/docs/install/#requirements) t
 
 ### Choose the site to protect
 
-Give your private site its own hostname. Sharing a hostname with a public site and protecting only one path can leave another way in. If you already have a route, look for its hostname under `spec.hostnames`. Check that your Cloudflare certificate covers it and that its domain appears in `cloudflare.zones`.
+Give your private site its own hostname, like `guestbook.example.com`. Protecting just one path on a public site can leave other paths open. If you already have a route, you’ll find its hostname under `spec.hostnames`.
+
+In Cloudflare, select your domain and open **SSL/TLS → Edge Certificates**. Check that an [active certificate](https://developers.cloudflare.com/ssl/edge-certificates/) covers your hostname. In your `cf-gateway` settings, look for the domain (`example.com` in this guide) under `cloudflare.zones`.
 
 In the [Cloudflare dashboard](https://dash.cloudflare.com/), select the account that owns your domain. Go to **Zero Trust → Access controls → Applications** and click **Create new application**.
 
@@ -66,7 +68,7 @@ If you don’t see **Cloudflare Account Member**, [add Cloudflare as a login met
 3. Under **Identity**, check the login methods for this application. Enable **One-time PIN** if your guests will sign in by email. For the account member rule, enable **Cloudflare**.
 4. Under **Details**, set **Name** to `Guestbook` and click **Create**.
 
-You manage the application and its policies in Access. `cf-gateway` manages the tunnel and DNS, so its API token needs no additional Access permissions.
+You manage who can sign in through Access. Your existing `cf-gateway` API token needs no new permissions.
 
 <a id="identifiers"></a>
 
@@ -114,9 +116,9 @@ Make sure visitors can’t reach the Service another way, such as through a seco
 
 ## Example routes for a private guestbook and a public status page
 
-The YAML below connects two existing HTTP Services to the `public` Gateway. It assumes `guestbook` listens on Service port `80` and `status` on `8080`. Run `kubectl get svc -A` to find the names, namespaces and ports for your apps.
+If you’re starting from scratch, you can use the first route below for your private site. The second route is optional. It shows how a public status page can share the same Gateway.
 
-In this example the routes can find the Gateway and Services by name because all of them share a namespace. If your apps already share one, use it in place of `cf-gateway-demo` throughout.
+Run `kubectl get svc -A` to find your apps’ Service names, namespaces and ports. This example uses two existing Services, `guestbook` on port `80` and `status` on port `8080`. Both share a namespace with the routes and the `public` Gateway. Use that namespace in place of `cf-gateway-demo`.
 
 Need a Gateway? Open [notes.yaml](/examples/notes.yaml) from the [HTTPRoute example](/docs/routing/#http-route). If you need to create `cf-gateway-demo`, apply the `kind: Namespace` document first. Then copy just the `kind: Gateway` document, set its namespace and apply it. Applying the whole file would also publish the notes app.
 
@@ -165,7 +167,7 @@ Keep the Access policy in place while the change propagates. Check that the mana
 ## Troubleshooting
 
 - **The guestbook loads while signed out.** [Take the route offline](#withdraw). Check the hostname, application coverage, Bypass policies and alternate routes before publishing again.
-- **Access denies a user at sign-in.** Check the identity used to sign in against the application’s Allow policy.
-- **You see a 403 error.** `cloudflared` 2026.12.2 can return 403 when the Access JWT is missing. Check that the application covers the hostname and path and that the request carries the `Cf-Access-Jwt-Assertion` header.
+- **A guest can’t sign in.** Check the spelling of their email address in the Allow policy. If they’re using a PIN, check that **One-time PIN** is enabled under **Identity**. For account members, check that they chose **Cloudflare** and belong to the account you selected.
+- **You see a 403 error.** Check that the hostname and path you opened match the Access application. When Access lets someone in, it adds a sign-in token to the request in the `Cf-Access-Jwt-Assertion` header. If that token is missing, `cloudflared` can return 403.
 - **You see a 502 error after signing in.** Compare the team name and audience in the annotation with the values in Access. Make sure `cloudflared` can [reach your team domain over HTTPS](/docs/homelabs/#firewall). If `cloudflared` reports a 404 while fetching verification keys, compare the full team name with the hostname on the Access sign-in page. For example, `home-lab.cloudflareaccess.com` needs `home-lab`, including the hyphen. An invalid token can also cause a 502. Recreating an application changes its AUD.
 - **The hostname fails to resolve or the route is rejected.** Check the annotation format and inspect [Gateway and HTTPRoute conditions](/docs/operations/#troubleshooting).

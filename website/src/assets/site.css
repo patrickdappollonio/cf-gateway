@@ -447,7 +447,7 @@ code { font-family: var(--mono); font-size: .88em; overflow-wrap: anywhere; }
   container-type: inline-size;
   display: grid;
   place-items: center;
-  opacity: .07;
+  opacity: .06;
   pointer-events: none;
 }
 .watermark::after {

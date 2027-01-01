@@ -7,36 +7,62 @@ description: Create a self-hosted Cloudflare Access application, choose who can 
 
 # Protect an HTTPRoute with Cloudflare Access
 
-Cloudflare Access checks who can visit your site. The `cf-gateway.dev/access` annotation tells `cloudflared` to check each request for a valid token from your Access application. You’ll set up both for `guestbook.example.com`. Substitute your own hostname throughout.
+Want to share a site with just your team? Cloudflare Access asks visitors to sign in, and you decide who gets in. You’ll also add one line to your HTTPRoute so `cloudflared` checks that visitors signed in to the right application.
 
 - [Access application](#application)
 - [Team and audience](#identifiers)
 - [Annotate your HTTPRoute](#routes)
 - [Example routes](#example-routes)
 - [Test sign-in](#verify)
-- [Withdraw the guestbook](#withdraw)
+- [Take the guestbook offline](#withdraw)
 - [Troubleshooting](#troubleshooting)
+
+We’ll use `guestbook.example.com` throughout. Replace it with your own hostname. Already have an HTTPRoute? Follow the first three sections, then jump to [Test sign-in](#verify).
 
 <a id="application"></a>
 
 ## Create a Cloudflare Access application
 
-**Set up Access before publishing a private site.** A tunnel alone leaves the guestbook open to the Internet. If your route is already public and can’t stay public during setup, [take it offline](#withdraw) first.
+**Set up Access before publishing a private site.** A tunnel on its own lets anyone visit. If your site is already public and you need to keep it private during setup, [take it offline](#withdraw) first.
 
-If you’re new to `cf-gateway`, follow [Install](/docs/install/#requirements) through the GatewayClass check. Skip the sample notes app. You can use your own HTTP Services here.
+If you’re new to `cf-gateway`, follow [Install](/docs/install/#requirements) through the GatewayClass check. You can skip the sample notes app.
 
-Choose a dedicated hostname covered by your Cloudflare edge certificate in a zone listed in `cloudflare.zones`. If you already have an HTTPRoute, use the hostname from `spec.hostnames`.
+### Choose the site to protect
 
-In the [Cloudflare dashboard](https://dash.cloudflare.com/), select the account that owns your domain. Go to **Zero Trust → Access controls → Applications → Create new application**. Choose **Self-hosted and private → Public DNS**. This [application type](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) lets visitors sign in through a browser.
+Give your private site its own hostname. Sharing a hostname with a public site and protecting only one path can leave another way in. If you already have a route, look for its hostname under `spec.hostnames`. Check that your Cloudflare certificate covers it and that its domain appears in `cloudflare.zones`.
 
-![Cloudflare Access application types with Self-hosted and private selected and Public DNS highlighted](/assets/cloudflare/access-type.png)
+In the [Cloudflare dashboard](https://dash.cloudflare.com/), select the account that owns your domain. Go to **Zero Trust → Access controls → Applications** and click **Create new application**.
 
-Click **Continue with Self-hosted and private**.
+![Create new application button next to Invite on the Applications page](/assets/cloudflare/access-create.png)
 
-1. Under **Destinations**, add a public hostname. Enter `guestbook` for **Subdomain** and select `example.com` for **Domain**. Leave **Path** blank to cover all of `guestbook.example.com`.
-2. Under **Access policies**, click **Create new policy**. In **Include**, set **Selector** to **Emails**. Enter your exact sign-in address, such as `alex@example.com`, and press Enter to add it.
-3. Set **Policy Name** to `Guestbook visitors` and **Action** to **Allow**. Click **Save policy**. For this first test, check that the only policy attached to the application allows just your email address. **All authenticated users** would let anyone who can sign in visit the guestbook.
-4. Under **Identity**, check that the user can sign in with an available login method. Under **Details**, set **Name** to `Guestbook` and click **Create**.
+Choose **Self-hosted and private → Public DNS**. The [public hostname](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) lets people reach the sign-in page from their browser. **All authenticated users** is just Cloudflare’s example. You’ll choose who gets in next.
+
+![Public DNS selected under Self-hosted and private in the Add an application dialog](/assets/cloudflare/access-type.png)
+
+Click **Continue with Self-hosted and private**. Under **Destinations → Public hostnames**, enter `guestbook` for **Subdomain** and select `example.com` for **Domain**. Leave **Path** blank to protect the whole site.
+
+![Subdomain, Domain and optional Path fields under Public hostnames](/assets/cloudflare/access-destinations.png)
+
+### Choose who can sign in
+
+Under **Access policies**, click **Create new policy**. In **Include**, choose **one** of these rules. If you add both, visitors can get in by matching either one.
+
+**Just you.** Set **Selector** to **Emails**. Enter the exact address you’ll use to sign in, such as `alex@example.com`, and press Enter. **Emails ending in** would match a whole group of addresses.
+
+![An Include rule with Emails selected and space to enter your sign-in address](/assets/cloudflare/access-policy.png)
+
+**Everyone in your Cloudflare account.** Choose **Cloudflare Account Member** instead and select your account. Anyone who signs in through Cloudflare and belongs to that account can visit. Having a Cloudflare login alone won’t get someone in.
+
+![Cloudflare Account Member selected as the Include rule](/assets/cloudflare/access-account-member.png)
+
+If you don’t see **Cloudflare Account Member**, [add Cloudflare as a login method](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/). Go to **Zero Trust → Integrations → Identity providers → Add new identity provider**, choose **Cloudflare** and click **Save**. Then return to the policy.
+
+### Save the policy and application
+
+1. Set **Policy Name** to `Guestbook visitors` and **Action** to **Allow**. Click **Save policy**.
+2. Back in the application, check that the policy you just created is the only one attached. Another Allow or Bypass policy could let more people in.
+3. Under **Identity**, check that you can use one of the selected login methods. For the account member rule, make sure **Cloudflare** is enabled.
+4. Under **Details**, set **Name** to `Guestbook` and click **Create**.
 
 You manage the application and its policies in Access. `cf-gateway` manages the tunnel and DNS, so its API token needs no additional Access permissions.
 
@@ -44,12 +70,23 @@ You manage the application and its policies in Access. `cf-gateway` manages the 
 
 ## Find the team name and audience tag
 
-Copy these two values from the same Cloudflare account.
+You’ll need two values from the same Cloudflare account. The first identifies your team and the second identifies the application you just created.
 
-Team name (`your-team`)
-: Under **Zero Trust → Settings**, find [Team domain](https://developers.cloudflare.com/cloudflare-one/faq/getting-started-faq/). For `home-lab.cloudflareaccess.com`, use only `home-lab`.
-Application audience (`your-aud`)
-: Return to **Access controls → Applications**, click the application name (`Guestbook`), then open **Additional settings → AUD tag**. Copy the [Application Audience (AUD) Tag](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/#get-your-aud-tag). The application ID is a separate identifier.
+### Team name
+
+Go to **Zero Trust → Settings** and find [Team domain](https://developers.cloudflare.com/cloudflare-one/faq/getting-started-faq/). Copy the name above **Full domain**. For `home-lab.cloudflareaccess.com`, use just `home-lab`.
+
+![Team name next to Edit, above the full domain. Both values are hidden.](/assets/cloudflare/access-team-domain.png)
+
+### Application audience tag
+
+Return to **Access controls → Applications** and click the application name (`Guestbook`). Open **Additional settings → AUD tag**.
+
+![AUD tag selected at the right of the Additional settings panel](/assets/cloudflare/access-aud.png)
+
+Under [Application Audience (AUD) Tag](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/#get-your-aud-tag), click the copy icon beside **Token**. The application ID is a different value.
+
+![The copy icon to the right of the hidden audience tag in the Token field](/assets/cloudflare/access-aud-token.png)
 
 <a id="routes"></a>
 
@@ -63,11 +100,13 @@ metadata:
     cf-gateway.dev/access: "your-team/your-aud"
 ```
 
-Replace `your-team` with the team name (a lowercase DNS label) and `your-aud` with the application’s 64 lowercase hexadecimal characters. Keep the slash between them. The annotation applies to every rule on this HTTPRoute. Put public sites on separate routes with their own hostnames.
+Replace `your-team` with your team name, such as `home-lab`. Replace `your-aud` with all 64 characters you copied (digits and lowercase letters `a` through `f`). Keep the slash between them.
 
-Check that the protected hostname matches the Access destination exactly. Restrict direct access to the Service and limit route changes to trusted publishers. Check for other routes, public LoadBalancers or forwarded ports that could let visitors reach the Service without signing in.
+Check that the hostname on your route matches the one you entered in Access. The annotation covers every rule on this HTTPRoute, so put any public site on a separate route with its own hostname.
 
-If you already have a route, run `kubectl apply -f route.yaml` with your manifest’s filename and [test sign-in](#verify).
+Make sure visitors can’t reach the Service another way, such as through a second route, a public LoadBalancer or a forwarded port. Only let people you trust edit routes.
+
+**Already have an HTTPRoute?** Save your change, run `kubectl apply -f route.yaml` using your own filename, then [test sign-in](#verify).
 
 <a id="example-routes"></a>
 
@@ -90,9 +129,7 @@ Before you apply the file, make these changes for your apps.
 - Replace each hostname. The protected one must match the Access application’s destination exactly.
 - Replace `home-lab` and the sample AUD with [your two values](#identifiers).
 
-When someone opens the guestbook, the matching rule tells `cloudflared` to [check the token](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access). A visit to the status page matches a different rule, so the connector skips that check.
-
-Keep the guestbook on its own hostname. In `cloudflared` 2026.12.2, [path normalization](https://developers.cloudflare.com/tunnel/reference/run-parameters/#disable-path-normalization) is disabled by default. When enabled, it affects [rule matching across the tunnel](https://github.com/cloudflare/cloudflared/blob/2026.12.2/ingress/ingress.go#L48) if any rule requires Access, including matches for public routes. Don’t rely on path matching alone to protect an app.
+For the guestbook, `cloudflared` [checks that the visitor signed in through Access](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/#access). The status page has no Access policy or annotation, so visitors can open it without signing in.
 
 Once the policy is in place and you’ve restricted direct access, run `kubectl apply -f access-routes.yaml`.
 
@@ -102,15 +139,16 @@ Once the policy is in place and you’ve restricted direct access, run `kubectl 
 
 First [check the Gateway and route conditions](/docs/operations/#troubleshooting) using your route names in place of `notes`. Look for `Programmed=True` on the Gateway and `Accepted=True` and `ResolvedRefs=True` on each route. Then try the sites in your browser to see who can get in.
 
-1. After DNS and tunnel updates propagate, open `https://guestbook.example.com` in a private browser window while signed out. Expect the Access login page or a denial. You should see no guestbook entries.
-2. Sign in with an allowed account. You should reach the guestbook. An account outside the policy should be denied.
-3. If you published the public status page, open `https://status.example.com` in a fresh signed-out session. It should load without an Access prompt.
+1. Give DNS and the tunnel a moment to update. Open `https://guestbook.example.com` in a private browser window while signed out. You should see a sign-in page or an access denied message. You shouldn’t see any guestbook entries.
+2. For **Emails**, sign in with the address you entered. For **Cloudflare Account Member**, choose Cloudflare and sign in as a member of the account you selected. You should reach the guestbook.
+3. If you have a second login outside the policy, try it in a fresh private session. Access should turn it away.
+4. If you published the public status page, open `https://status.example.com` while signed out. It should load without an Access prompt.
 
-If the guestbook opens while you’re signed out, take the route offline immediately.
+If the guestbook opens while you’re signed out, [take the route offline](#withdraw) immediately.
 
 <a id="withdraw"></a>
 
-## Withdraw the guestbook
+## Take the guestbook offline
 
 To take down just the guestbook, delete its HTTPRoute. Substitute the namespace and route name you used in `metadata`. This leaves the Service running and the shared Gateway available to the status page.
 
@@ -124,8 +162,8 @@ Keep the Access policy in place while the change propagates. Check that the mana
 
 ## Troubleshooting
 
-- **The guestbook loads while signed out.** [Withdraw the exposed route](#withdraw). Check the hostname, application coverage, Bypass policies and alternate routes before publishing again.
+- **The guestbook loads while signed out.** [Take the route offline](#withdraw). Check the hostname, application coverage, Bypass policies and alternate routes before publishing again.
 - **Access denies a user at sign-in.** Check the identity used to sign in against the application’s Allow policy.
-- **The connector returns 403.** `cloudflared` 2026.12.2 can return 403 when the Access JWT is missing. Check that the application covers the hostname and path and that the request carries the `Cf-Access-Jwt-Assertion` header.
-- **Sign-in succeeds but the connector returns 502.** Compare the team name and audience in the annotation with the values in Access. Make sure the connector can [reach your team domain over HTTPS](/docs/homelabs/#firewall). If `cloudflared` reports a 404 while fetching verification keys, compare the full team name with the hostname on the Access sign-in page. For example, `home-lab.cloudflareaccess.com` needs `home-lab`, including the hyphen. An invalid token can also cause a 502. Recreating an application changes its AUD.
+- **You see a 403 error.** `cloudflared` 2026.12.2 can return 403 when the Access JWT is missing. Check that the application covers the hostname and path and that the request carries the `Cf-Access-Jwt-Assertion` header.
+- **You see a 502 error after signing in.** Compare the team name and audience in the annotation with the values in Access. Make sure `cloudflared` can [reach your team domain over HTTPS](/docs/homelabs/#firewall). If `cloudflared` reports a 404 while fetching verification keys, compare the full team name with the hostname on the Access sign-in page. For example, `home-lab.cloudflareaccess.com` needs `home-lab`, including the hyphen. An invalid token can also cause a 502. Recreating an application changes its AUD.
 - **The hostname fails to resolve or the route is rejected.** Check the annotation format and inspect [Gateway and HTTPRoute conditions](/docs/operations/#troubleshooting).

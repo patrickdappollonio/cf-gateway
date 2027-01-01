@@ -47,9 +47,11 @@ Click **Continue with Self-hosted and private**. Under **Destinations → Public
 
 Under **Access policies**, click **Create new policy**. In **Include**, choose **one** of these rules. If you add both, visitors can get in by matching either one.
 
-**Just you.** Set **Selector** to **Emails**. Enter the exact address you’ll use to sign in, such as `alex@example.com`, and press Enter. **Emails ending in** would match a whole group of addresses.
+**Just you or a few guests.** Set **Selector** to **Emails**. Type your own sign-in address, such as `alex@example.com`, and press Enter. To invite friends, add each address to that same rule, pressing Enter after each one. Anyone on the list can sign in. Choose **Emails ending in** only if you want to allow a whole domain.
 
 ![An Include rule with Emails selected and space to enter your sign-in address](/assets/cloudflare/access-policy.png)
+
+If your guests don’t have a login they can use, Cloudflare can [email them a one-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/). To add that option, go to **Zero Trust → Integrations → Identity providers → Add new identity provider → One-time PIN**.
 
 **Everyone in your Cloudflare account.** Choose **Cloudflare Account Member** instead and select your account. Anyone who signs in through Cloudflare and belongs to that account can visit. Having a Cloudflare login alone won’t get someone in.
 
@@ -61,7 +63,7 @@ If you don’t see **Cloudflare Account Member**, [add Cloudflare as a login met
 
 1. Set **Policy Name** to `Guestbook visitors` and **Action** to **Allow**. Click **Save policy**.
 2. Back in the application, check that the policy you just created is the only one attached. Another Allow or Bypass policy could let more people in.
-3. Under **Identity**, check that you can use one of the selected login methods. For the account member rule, make sure **Cloudflare** is enabled.
+3. Under **Identity**, check the login methods for this application. Enable **One-time PIN** if your guests will sign in by email. For the account member rule, enable **Cloudflare**.
 4. Under **Details**, set **Name** to `Guestbook` and click **Create**.
 
 You manage the application and its policies in Access. `cf-gateway` manages the tunnel and DNS, so its API token needs no additional Access permissions.
@@ -140,7 +142,7 @@ Once the policy is in place and you’ve restricted direct access, run `kubectl 
 First [check the Gateway and route conditions](/docs/operations/#troubleshooting) using your route names in place of `notes`. Look for `Programmed=True` on the Gateway and `Accepted=True` and `ResolvedRefs=True` on each route. Then try the sites in your browser to see who can get in.
 
 1. Give DNS and the tunnel a moment to update. Open `https://guestbook.example.com` in a private browser window while signed out. You should see a sign-in page or an access denied message. You shouldn’t see any guestbook entries.
-2. For **Emails**, sign in with the address you entered. For **Cloudflare Account Member**, choose Cloudflare and sign in as a member of the account you selected. You should reach the guestbook.
+2. For **Emails**, sign in with an address on your list. If you chose **One-time PIN**, enter the code Cloudflare sends you. For **Cloudflare Account Member**, choose Cloudflare and sign in as a member of the account you selected. You should reach the guestbook.
 3. If you have a second login outside the policy, try it in a fresh private session. Access should turn it away.
 4. If you published the public status page, open `https://status.example.com` while signed out. It should load without an Access prompt.
 

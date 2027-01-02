@@ -19,13 +19,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.latest.outputs.version }}
-      sha: ${{ steps.latest.outputs.sha }}
+      release_sha: ${{ steps.latest.outputs.release_sha }}
     steps:
       - name: Require main for manual deployments
         if: github.event_name == 'workflow_dispatch'
         run: |
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            echo '::error::Select main to deploy the latest stable release'
+            echo '::error::Select main to deploy the website'
             exit 1
           fi
       - &selection
@@ -50,24 +50,26 @@ jobs:
             expected_sha=$GITHUB_SHA
           fi
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name')
-          version=$(select_website_version "$tag" "$requested_tag" "${BUILD_SHA:+${BUILD_VERSION:?}}")
+          version=$(select_website_version "$tag" "$requested_tag" "${BUILD_RELEASE_SHA:+${BUILD_VERSION:?}}")
           if [[ -z $version ]]; then
             echo 'Skipping an older release'
             exit 0
           fi
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq '.sha')
-          verify_website_commit "$sha" "$expected_sha" "${BUILD_SHA:-}"
+          verify_website_commit "$sha" "$expected_sha" "${BUILD_RELEASE_SHA:-}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:
     needs: resolve
-    if: needs.resolve.outputs.sha != ''
+    if: needs.resolve.outputs.release_sha != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The event pins main for manual runs and the verified tag commit for releases.
+      - &website
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.resolve.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -106,13 +108,10 @@ jobs:
       name: Production
       url: https://cf-gateway.dev
     env:
-      BUILD_SHA: ${{ needs.resolve.outputs.sha }}
+      BUILD_RELEASE_SHA: ${{ needs.resolve.outputs.release_sha }}
       BUILD_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          persist-credentials: false
+      - *website
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ">=22.19.0 <23"

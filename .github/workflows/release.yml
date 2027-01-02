@@ -37,7 +37,7 @@ jobs:
             printf 'IMAGE=%s\n' "ghcr.io/$owner/cf-gateway"
             printf 'CHART_REGISTRY=%s\n' "oci://ghcr.io/$owner/charts"
           } >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check eligibility for automatic website deployment
@@ -49,7 +49,7 @@ jobs:
           if [[ "$PRERELEASE" == false && "$GITHUB_REF_NAME" != *-* && "$message" != *'[deploy-skip]'* ]]; then
             echo 'website=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: azure/setup-helm@v5
         with:
           version: v4.3.3
       - name: Package chart
@@ -60,7 +60,7 @@ jobs:
           helm package "$chart" --destination "$RUNNER_TEMP" \
             --version "$VERSION" --app-version "$VERSION"
           bash scripts/test-release-chart.sh "$RUNNER_TEMP/cf-gateway-$VERSION.tgz" "$IMAGE:$VERSION"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/setup-buildx-action@v4
         with:
           version: v0.39.1
           driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c

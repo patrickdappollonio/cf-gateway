@@ -77,20 +77,21 @@ code { font-family: var(--mono); font-size: .88em; overflow-wrap: anywhere; }
 .source-link {
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
-  padding: 5px 12px;
+  gap: .3rem;
+  padding: 4px 10px;
   color: #1f2328;
-  background: #f6f8fa;
-  border: 1px solid #d1d9e0;
+  background: linear-gradient(#fafbfc, #eff2f5);
+  border: 1px solid #1f232833;
   border-radius: 6px;
-  box-shadow: 0 1px 0 #1f23280a;
+  box-shadow: inset 0 1px 0 #fff, 0 1px 1px #1f232812;
   font-size: .875rem;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.25rem;
 }
-.source-link span:not(.external-arrow) { transform: translateY(.5px); }
-.source-link:hover { background: #eff2f5; }
-.source-link:active { background: #e6eaef; }
+.source-link span { transform: translateY(.5px); }
+.source-link .external-arrow { display: none; }
+.source-link:hover { background: linear-gradient(#f3f5f7, #e6eaef); border-color: #1f23284d; }
+.source-link:active { background: #e6eaef; box-shadow: inset 0 1px 2px #1f23281a; }
 .text-action span { margin-left: .2em; }
 .external-arrow { font-size: .8em; margin-left: .2em; }
 

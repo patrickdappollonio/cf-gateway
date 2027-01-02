@@ -36,6 +36,12 @@ bash scripts/test-public-release.sh
 shellcheck test/e2e/http.sh
 ```
 
+## GitHub Actions dependencies
+
+Use major version tags such as `actions/checkout@v7` in workflows. [actions.lock](.github/workflows/actions.lock) records the exact commits that GitHub runs.
+
+Install the extension once with `gh extension install github/gh-actions-lock`. After changing action references, run `gh actions-lock --no-narrow` to keep the major tags. Run `gh actions-lock --verify` and review the lockfile changes before committing them with the workflows.
+
 ## Manager integration test
 
 The manager test starts a disposable Kubernetes API server and etcd on loopback and uses a fake Cloudflare provider. It keeps one Gateway blocked while checking how another responds to HTTPRoute, ReferenceGrant, Service and Deployment changes. It ignores the current kubeconfig and `USE_EXISTING_CLUSTER`.
@@ -179,11 +185,25 @@ CF_SEND_TELEMETRY=false npx cf deploy website/dist --dry-run
 
 #### Deployment workflows
 
-- [publish.yaml](.github/workflows/publish.yaml) deploys the website to `Production`. Run `gh workflow run publish.yaml --ref main` to publish the current commit on `main` without cutting a new release. Automatic deployments build from the latest stable release tag. Put `[deploy-skip]` in the tagged commit message to skip automatic deployment. Both paths use the latest stable release for installation instructions and verify public access to its image and chart.
+- [publish.yaml](.github/workflows/publish.yaml) deploys the website to `Production`. Automatic deployments build from the latest stable release tag. Put `[deploy-skip]` in the tagged commit message to skip automatic deployment. Both automatic and manual deployments use the latest stable release for installation instructions and verify public access to its image and chart.
 - [check.yaml](.github/workflows/check.yaml) tests and builds pull requests. For same-repository pull requests opened by anyone except Dependabot, it also deploys a Cloudflare preview and posts `https://pr-N.previews.cf-gateway.dev` in a comment, where `N` is the pull request number.
 - [preview-cleanup.yaml](.github/workflows/preview-cleanup.yaml) deletes the Cloudflare preview when the pull request closes or merges.
 
 Pushing to `main` or pushing a tag alone does not publish the website. Website deployments have no schedule or cache purge step.
+
+#### Publish a branch or tag
+
+In **Publish website**, select **Run workflow**. Keep **Use workflow from** set to `main` so the workflow and deployment tools come from `main`. In **Branch or tag to deploy**, enter a name from this repository. Leave the default `main` to publish the commit that started the run.
+
+An empty field also selects `main`. For any other name, the workflow looks up the commit once before the build. It stops if the name does not exist or matches both a branch and a tag. Only select code you trust to publish to production.
+
+```sh
+# Publish the current website from main.
+gh workflow run publish.yaml --ref main
+
+# Publish the website from an older tag with the current deployment tools.
+gh workflow run publish.yaml --ref main -f ref=v0.1.0
+```
 
 #### First deployment and verification
 

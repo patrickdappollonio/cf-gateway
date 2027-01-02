@@ -29,3 +29,30 @@ verify_website_commit "$sha" "$sha" "$sha"
 reject verify_website_commit "$sha" "$other"
 reject verify_website_commit "$sha" '' "$other"
 reject verify_website_commit ''
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+git init -q -b main
+git config user.name Test
+git config user.email test@example.com
+git remote add origin .
+git commit -qm release --allow-empty
+release=$(git rev-parse HEAD)
+git tag v1.0.0
+git tag -a v1.0.1 -m 'Annotated tag'
+git commit -qm docs --allow-empty
+docs=$(git rev-parse HEAD)
+git branch docs/update
+git tag docs
+git branch v1.0.2
+git tag v1.0.2 "$release"
+
+[[ $(resolve_website_ref docs/update) == "$docs" ]]
+[[ $(resolve_website_ref v1.0.0) == "$release" ]]
+[[ $(resolve_website_ref v1.0.1) == "$release" ]]
+[[ $(resolve_website_ref docs) == "$docs" ]]
+reject resolve_website_ref v1.0.2
+reject resolve_website_ref missing
+reject resolve_website_ref 'docs/*'
+reject resolve_website_ref 'main~1'
